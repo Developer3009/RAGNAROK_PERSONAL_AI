@@ -12,12 +12,12 @@ Flow:
   2. Pass text via stdin, receive WAV audio via stdout.
   3. Play the WAV through the default audio output device using sounddevice.
 
-Alternatively, if `piper` CLI is not available, falls back to
-`pyttsx3` (Windows/Linux offline TTS) or raises a clear error.
+Alternatively, if `piper` CLI is not available, returns a clear setup message
+(the web UI speaks via browser `window.speechSynthesis` female voice).
 
 MANIFEST:
   name: voice_speak
-  description: Speak text aloud using a local offline text-to-speech engine (Piper TTS or pyttsx3).
+  description: Speak text aloud using Piper TTS (offline neural TTS).
   risk_level: low
 """
 
@@ -38,8 +38,8 @@ logger = logging.getLogger(__name__)
 MANIFEST = SkillManifest(
     name="voice_speak",
     description=(
-        "Convert text to speech and play it aloud using a local offline TTS engine "
-        "(Piper TTS preferred, pyttsx3 fallback). No internet connection is required."
+        "Convert text to speech and play it aloud using Piper TTS "
+        "(offline neural ONNX TTS). No internet connection is required."
     ),
     risk_level="low",
     required_permissions=[],
@@ -50,11 +50,7 @@ MANIFEST = SkillManifest(
         },
         "voice_model": {
             "type": "string",
-            "description": "Path to a Piper ONNX voice model file (.onnx). Leave empty to use pyttsx3 fallback.",
-        },
-        "rate": {
-            "type": "number",
-            "description": "Speech rate multiplier for pyttsx3 (default: 1.0). Range: 0.5–2.0.",
+            "description": "Path to a Piper ONNX voice model file (.onnx).",
         },
     },
     required=["text"],
@@ -62,7 +58,7 @@ MANIFEST = SkillManifest(
 
 # Max characters to prevent runaway TTS
 _MAX_TEXT_LEN = 2000
-# Serialize TTS playback across worker threads; isolate pyttsx3/espeak in a child process
+# Serialize TTS playback across worker threads
 _TTS_LOCK = threading.Lock()
 
 
@@ -102,53 +98,6 @@ def _speak_piper(text: str, voice_model: str) -> str:
             pass
 
 
-def _speak_pyttsx3(text: str, rate_mult: float) -> str:
-    """Fallback: speak via pyttsx3 (Windows SAPI / eSpeak on Linux) in an isolated subprocess."""
-    try:
-        import pyttsx3  # noqa: F401
-    except ImportError:
-        raise RuntimeError("pyttsx3 not installed: pip install pyttsx3")
-
-    script = (
-        "import json, sys, pyttsx3\n"
-        "payload = json.loads(sys.stdin.read())\n"
-        "engine = pyttsx3.init()\n"
-        "voices = engine.getProperty('voices') or []\n"
-        "chosen = None\n"
-        "for kw in ('zira', 'aria', 'jenny', 'samantha', 'female', 'woman'):\n"
-        "    for v in voices:\n"
-        "        meta = (str(getattr(v, 'id', '')) + ' ' + str(getattr(v, 'name', '')) + ' ' + str(getattr(v, 'gender', ''))).lower()\n"
-        "        if kw in meta and ('en' in meta or kw in ('zira', 'aria', 'jenny', 'samantha')):\n"
-        "            chosen = v.id\n"
-        "            break\n"
-        "    if chosen:\n"
-        "        break\n"
-        "if chosen:\n"
-        "    try: engine.setProperty('voice', chosen)\n"
-        "    except Exception: pass\n"
-        "elif sys.platform.startswith('linux'):\n"
-        "    try: engine.setProperty('voice', 'en-us+f3')\n"
-        "    except Exception: pass\n"
-        "default_rate = engine.getProperty('rate')\n"
-        "engine.setProperty('rate', int(default_rate * payload['rate_mult']))\n"
-        "engine.say(payload['text'])\n"
-        "engine.runAndWait()\n"
-    )
-    payload = json.dumps({"text": text, "rate_mult": rate_mult})
-    with _TTS_LOCK:
-        proc = subprocess.run(
-            [sys.executable, "-c", script],
-            input=payload,
-            text=True,
-            capture_output=True,
-            timeout=60,
-        )
-    if proc.returncode != 0:
-        err = (proc.stderr or proc.stdout or f"exit code {proc.returncode}").strip()
-        raise RuntimeError(f"pyttsx3 failed ({err})")
-    return "[Spoken via pyttsx3 offline TTS]"
-
-
 def _check_piper_available(voice_model: str) -> bool:
     """Return True if `piper` is on PATH and the model file exists."""
     import shutil
@@ -164,8 +113,7 @@ def run(args: dict) -> str:
     Args:
         args: {
           "text": str (required),
-          "voice_model": str (path to .onnx, optional),
-          "rate": float (1.0 default, pyttsx3 only)
+          "voice_model": str (path to .onnx, optional)
         }
 
     Returns:
@@ -179,23 +127,17 @@ def run(args: dict) -> str:
         logger.warning("voice_speak: text truncated to %d chars", _MAX_TEXT_LEN)
 
     voice_model = str(args.get("voice_model", "")).strip()
-    rate_mult = float(args.get("rate", 1.0))
-    rate_mult = max(0.5, min(2.0, rate_mult))
 
-    # Try Piper if model path provided
+    # Use Piper TTS if CLI + ONNX model are available
     if _check_piper_available(voice_model):
         try:
-            return _speak_piper(text, voice_model)
+            with _TTS_LOCK:
+                return _speak_piper(text, voice_model)
         except Exception as exc:
-            logger.warning("Piper TTS failed (%s); falling back to pyttsx3", exc)
+            return f"TTS unavailable: Piper TTS failed ({exc})."
 
-    # Fallback to pyttsx3
-    try:
-        return _speak_pyttsx3(text, rate_mult)
-    except RuntimeError as exc:
-        return (
-            f"TTS unavailable: {exc}\n\n"
-            "To enable voice output, install ONE of:\n"
-            "  1. Piper TTS: https://github.com/rhasspy/piper  +  pip install sounddevice soundfile\n"
-            "  2. pyttsx3: pip install pyttsx3"
-        )
+    return (
+        "TTS unavailable on server: Piper TTS is not configured "
+        "(browser speechSynthesis handles voice output in the Web UI). "
+        "To enable server-side offline TTS, install Piper TTS: https://github.com/rhasspy/piper"
+    )

@@ -3,7 +3,7 @@ ragnarok/skills/streaming_voice.py
 ────────────────────────────────────
 Innovation #4: Sub-300ms Local Real-Time Voice Duplex — "The Jarvis Experience"
 
-Replaces the sequential pyttsx3/SpeechRecognition pipeline with a fully streaming
+Replaces the sequential legacy pipeline with a fully streaming
 Speech-To-Text → LLM → Text-To-Speech pipeline, targeting < 300ms perceived latency.
 
 STT  : faster-whisper (local Whisper inference with VAD — Voice Activity Detection)
@@ -292,7 +292,6 @@ def speak_streaming(
             try:
                 audio_data = _synthesize_piper(buf)
             except Exception:
-                _speak_pyttsx3_sync(buf)
                 return
 
         if audio_data and not stop.is_set():
@@ -372,17 +371,6 @@ def _synthesize_piper(text: str) -> bytes | None:
         except Exception:
             pass
     return None
-
-
-def _speak_pyttsx3_sync(text: str) -> None:
-    """Absolute fallback: pyttsx3 synchronous speech."""
-    try:
-        import pyttsx3
-        engine = pyttsx3.init()
-        engine.say(text)
-        engine.runAndWait()
-    except Exception:
-        pass
 
 
 def _play_audio_interruptible(

@@ -65,9 +65,10 @@ class AgentResult:
 
 
 _INTERACTIVE_BROWSER_VERBS = re.compile(
-    r"\b(click|like|dislike|subscribe|unsubscribe|scroll|pause|resume|mute|unmute|"
+    r"\b(click|tap|like|dislike|subscribe|unsubscribe|scroll|pause|resume|mute|unmute|"
     r"fullscreen|comment|fill|select|submit|press|next video|previous video|"
-    r"first video|second video|switch tab|new tab|close tab|"
+    r"first video|second video|switch(?:\s+to)?\s+tab|go\s+to\s+tab|new tab|"
+    r"close(?:\s+the)?\s+(?:\d+(?:st|nd|rd|th)?\s+)?tab(?:\s+\d+)?|list\s+tabs|show\s+tabs|open\s+tabs|"
     r"(?:and|then)\s+play|play\s+(?:the|this|that)\s+video)\b",
     re.IGNORECASE,
 )
@@ -89,7 +90,7 @@ _SCREEN_CONTEXT_RE = re.compile(
     re.IGNORECASE,
 )
 _SCREEN_ACTION_RE = re.compile(
-    r"\b(do\s+it|perform|run\s+web\s+agent|execute|open\s+that|play\s+that|click\s+that|act\s+on\s+it)\b",
+    r"\b(do\s+it|perform|run\s+web\s+agent|execute|open\s+that|play\s+that|click|tap|scroll|search|find|close\s+tab|act\s+on\s+it)\b",
     re.IGNORECASE,
 )
 

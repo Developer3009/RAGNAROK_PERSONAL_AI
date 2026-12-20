@@ -76,6 +76,43 @@ def analyze_screen_frame(
     meta = get_screen_metadata(image_bytes)
 
     from ragnarok import llm  # late import
+    if model.lower().startswith("moondream"):
+        try:
+            import httpx
+            from ragnarok.config import settings
+            b64_img = base64.b64encode(image_bytes).decode("ascii")
+            with httpx.Client(timeout=60.0) as client:
+                r = client.post(
+                    f"{settings.ollama_url.rstrip('/')}/api/generate",
+                    json={"model": model, "prompt": prompt, "images": [b64_img], "stream": False},
+                )
+                r.raise_for_status()
+                ans = (r.json().get("response") or "").strip()
+                if not ans:
+                    r2 = client.post(
+                        f"{settings.ollama_url.rstrip('/')}/api/generate",
+                        json={"model": model, "prompt": "Describe this image in detail.", "images": [b64_img], "stream": False},
+                    )
+                    r2.raise_for_status()
+                    ans = (r2.json().get("response") or "").strip()
+            latency_ms = (time.perf_counter() - t0) * 1000.0
+            return {
+                "answer": ans or "No response from moondream.",
+                "model": f"{model} (local Ollama)",
+                "latency_ms": round(latency_ms, 1),
+                "metadata": meta,
+                "status": "success",
+            }
+        except Exception as exc:
+            latency_ms = (time.perf_counter() - t0) * 1000.0
+            return {
+                "answer": f"Local moondream error: {exc}",
+                "model": model,
+                "latency_ms": round(latency_ms, 1),
+                "metadata": meta,
+                "status": "error",
+            }
+
     if llm._active_provider() == "openai_compatible":
         chosen_model = model if model not in ("llava", "minicpm-v", "llama3.2-vision", "") else llm.select_model_for_task(prompt, task_type="vision")
         try:

@@ -29,7 +29,6 @@ watchdog>=4.0
 # Voice I/O & Audio Processing
 sounddevice>=0.5.0
 soundfile>=0.12.1
-pyttsx3>=2.90
 
 # ── Innovation #1: Vision-Based GUI Grounding ──────────────────────────────────
 mss>=9.0                    # Fast cross-platform screen capture

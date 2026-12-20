@@ -172,7 +172,7 @@ def test_voice_input_tool_use_and_voice_output_end_to_end_3x(
         assert expected_spoken_substr in chat_data["answer"]
 
     # 3. Voice Output Stage: Agent answer spoken aloud via voice_speak
-    with patch("ragnarok.skills.voice_speak.run", return_value="[Spoken via pyttsx3 offline TTS]") as mock_speak:
+    with patch("ragnarok.skills.voice_speak.run", return_value="[Spoken via Piper TTS]") as mock_speak:
         speak_res = client.post(
             "/api/voice/speak",
             headers={"X-Ragnarok-Token": ACTIVE_TOKEN},

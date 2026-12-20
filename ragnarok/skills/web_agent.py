@@ -45,6 +45,8 @@ ALLOWED_ACTIONS = {
     "wait",
     "new_tab",
     "switch_tab",
+    "close_tab",
+    "list_tabs",
     "extract_text",
     "scroll",
     "done",
@@ -347,7 +349,74 @@ class BrowserSession:
             await self.page.bring_to_front()
         except Exception:
             pass
-        return f"Switched to tab {idx}: {self.page.url}"
+        return f"Switched to tab {idx + 1}: {self.page.url}"
+
+    async def close_tab(self, index: int | None = None) -> str:
+        if self._context is None:
+            return "Close tab failed: no active browser context"
+        pages = self._context.pages
+        if not pages:
+            return "No open tabs to close"
+        if index is None:
+            target = self.page if self.page in pages else pages[-1]
+            tab_num = pages.index(target) + 1
+        else:
+            zero_idx = int(index) - 1
+            if zero_idx < 0 or zero_idx >= len(pages):
+                return f"Tab {index} not found (open tabs: 1–{len(pages)})"
+            target = pages[zero_idx]
+            tab_num = zero_idx + 1
+        closed_url = target.url
+        await target.close()
+        remaining = self._context.pages
+        if remaining:
+            self.page = remaining[min(tab_num - 1, len(remaining) - 1)]
+            try:
+                await self.page.bring_to_front()
+            except Exception:
+                pass
+            return f"Closed tab {tab_num} ({closed_url}). Remaining: {len(remaining)} tab(s), active: {self.page.url}"
+        self.page = None
+        return f"Closed tab {tab_num} ({closed_url}). No tabs remaining."
+
+    async def list_tabs(self) -> str:
+        if self._context is None or not self._context.pages:
+            return "No open tabs"
+        lines = []
+        for i, p in enumerate(self._context.pages, start=1):
+            marker = " [active]" if p == self.page else ""
+            lines.append(f"{i}: {p.url}{marker}")
+        return "Open tabs:\n" + "\n".join(lines)
+
+    async def search_in_page(self, query: str) -> str:
+        q = (query or "").strip()
+        if not q:
+            return "Search failed: empty query"
+        selectors = [
+            'input[type="search"]',
+            'input[name="search_query"]',
+            'input[name="q"]',
+            'textarea[name="q"]',
+            '[role="searchbox"]',
+            'input[placeholder*="search" i]',
+            'input[aria-label*="search" i]',
+            'input[name*="search" i]',
+        ]
+        for sel in selectors:
+            try:
+                loc = self.page.locator(sel).first
+                if await loc.count() > 0 and await loc.is_visible():
+                    await loc.click(timeout=3000)
+                    await loc.fill(q, timeout=3000)
+                    await loc.press("Enter", timeout=3000)
+                    try:
+                        await self.page.wait_for_timeout(1200)
+                    except Exception:
+                        pass
+                    return f"Searched for '{q}' on {self.page.url}"
+            except Exception:
+                continue
+        return f"Could not find a visible search box on {self.page.url}"
 
     async def extract_text(self) -> str:
         try:
@@ -378,7 +447,7 @@ class WebAgentLoop:
 
         Decide the SINGLE best next action and respond ONLY with valid JSON:
         {
-          "action": "<one of: navigate | click | type | press_key | scroll | wait | new_tab | switch_tab | extract_text | done | fail>",
+          "action": "<one of: navigate | click | type | press_key | scroll | wait | new_tab | switch_tab | close_tab | list_tabs | extract_text | done | fail>",
           "target": "<URL, [eN] ID, button/link text, aria-label, CSS selector, key name, or down/up>",
           "text": "<text to type — only for 'type' action>",
           "press_enter": true,
@@ -448,12 +517,23 @@ class WebAgentLoop:
 
     async def _try_fast_action(self, session: BrowserSession, task: str) -> str | None:
         """Zero-LLM fast path for direct single-action browser commands."""
-        low = task.strip().lower()
+        raw = task.strip()
+        low = raw.lower()
         if not session.page:
             return None
-        if re.fullmatch(r"(?:please\s+)?scroll\s+down(?:\s+a\s+bit)?", low):
+        if re.fullmatch(r"(?:please\s+)?(?:list|show)(?:\s+all)?(?:\s+open)?\s+tabs", low):
+            return await session.list_tabs()
+        m_close = re.fullmatch(r"(?:please\s+)?close(?:\s+the)?(?:\s+tab(?:\s+(\d+))?|(?:\s+(\d+)(?:st|nd|rd|th)?\s+tab)|(?:\s+(?:current|this)\s+tab))", low)
+        if m_close:
+            num = m_close.group(1) or m_close.group(2)
+            return await session.close_tab(int(num) if num else None)
+        m_tab = re.fullmatch(r"(?:please\s+)?(?:switch|go)(?:\s+to)?\s+tab\s+(\d+)|tab\s+(\d+)", low)
+        if m_tab:
+            num = int(m_tab.group(1) or m_tab.group(2))
+            return await session.switch_tab(max(0, num - 1))
+        if re.fullmatch(r"(?:please\s+)?scroll\s+(?:down(?:\s+a\s+bit)?|to\s+bottom)", low):
             return await session.scroll("down")
-        if re.fullmatch(r"(?:please\s+)?scroll\s+up(?:\s+a\s+bit)?", low):
+        if re.fullmatch(r"(?:please\s+)?scroll\s+(?:up(?:\s+a\s+bit)?|to\s+top)", low):
             return await session.scroll("up")
         if re.fullmatch(r"(?:please\s+)?(?:pause|resume)(?:\s+(?:the\s+)?video)?", low):
             return await session.press_key("k")
@@ -467,9 +547,22 @@ class WebAgentLoop:
             return await session.click('Subscribe')
         if re.fullmatch(r"(?:please\s+)?next\s+video", low):
             return await session.click('a.ytp-next-button')
-        m_tab = re.fullmatch(r"switch\s+(?:to\s+)?tab\s+(\d+)", low)
-        if m_tab:
-            return await session.switch_tab(max(0, int(m_tab.group(1)) - 1))
+        m_search = re.match(
+            r"^(?:(?:on\s+(?:the\s+)?(?:visible|shared|current)?\s*screen|in\s+(?:the\s+)?(?:app|application|page|browser))[,\s]+)?(?:can\s+you\s+)?(?:please\s+)?search(?:\s+for)?\s+(.+?)(?:\s+in\s+(?:the\s+)?(?:app|application|page|browser|screen))?$",
+            raw,
+            re.IGNORECASE,
+        )
+        if m_search:
+            q = m_search.group(1).strip(" '\"?.")
+            if q:
+                res = await session.search_in_page(q)
+                if not res.startswith("Could not find"):
+                    return res
+        m_click = re.match(r"^(?:please\s+)?(?:click(?:\s+on)?|tap|press)\s+(.+?)\s*$", raw, re.IGNORECASE)
+        if m_click:
+            tgt = m_click.group(1).strip(" '\"?.")
+            if tgt:
+                return await session.click(tgt)
         return None
 
     async def _execute_loop(
@@ -529,7 +622,12 @@ class WebAgentLoop:
             elif action == "new_tab":
                 result = await session.new_tab(target)
             elif action == "switch_tab":
-                result = await session.switch_tab(int(target or 0))
+                result = await session.switch_tab(max(0, int(target or 1) - 1))
+            elif action == "close_tab":
+                idx = int(target) if str(target or "").strip().isdigit() else None
+                result = await session.close_tab(idx)
+            elif action == "list_tabs":
+                result = await session.list_tabs()
             elif action == "extract_text":
                 result = await session.extract_text()
             elif action == "scroll":

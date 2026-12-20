@@ -327,9 +327,10 @@ def test_flow7_multimodal_run1_screen_capture():
 
 
 def test_flow7_multimodal_run2_voice_speak():
-    """Run 2: Text-to-speech speaks message with specified rate/voice."""
-    with patch("ragnarok.skills.voice_speak._speak_pyttsx3", return_value="[Spoken via pyttsx3 offline TTS]"):
-        result = voice_speak.run({"text": "Ragnarok autonomous local AI online."})
+    """Run 2: Text-to-speech speaks message via Piper when available."""
+    with patch("ragnarok.skills.voice_speak._check_piper_available", return_value=True), \
+         patch("ragnarok.skills.voice_speak._speak_piper", return_value="[Spoken via Piper TTS model: voice.onnx]"):
+        result = voice_speak.run({"text": "Ragnarok autonomous local AI online.", "voice_model": "voice.onnx"})
         assert isinstance(result, str)
         assert "Spoken" in result or "error" not in result.lower()
 

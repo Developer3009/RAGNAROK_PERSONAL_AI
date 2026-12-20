@@ -2094,6 +2094,24 @@
         return;
       }
 
+      if (cleanCmd === '/share' || /^(?:please\s+)?(?:open|start|enable|turn\s+on)\s+(?:the\s+)?(?:share\s+screen|screen\s+share|screen\s+sharing)$|^share(?:\s+my)?\s+screen$/i.test(cleanCmd)) {
+        const visionNav = document.querySelector('a[data-path="multimodal-vision"]');
+        if (visionNav) visionNav.click();
+        appendCliOutput(`<div class="p-2 rounded-xl bg-surface-container-high text-primary text-[11px] font-mono">Opening Multimodal Vision &amp; starting screen share...</div>`);
+        if (typeof window.startScreenShare === 'function') {
+          setTimeout(() => window.startScreenShare(), 120);
+        }
+        return;
+      }
+
+      if (cleanCmd === '/unshare' || /^(?:please\s+)?(?:stop|close|disable|turn\s+off)\s+(?:the\s+)?(?:share\s+screen|screen\s+share|screen\s+sharing|sharing)$/i.test(cleanCmd)) {
+        if (typeof window.stopScreenShare === 'function') {
+          window.stopScreenShare();
+        }
+        appendCliOutput(`<div class="p-2 rounded-xl bg-surface-container-high text-on-surface-variant text-[11px] font-mono">Screen sharing stopped.</div>`);
+        return;
+      }
+
       if (cleanCmd.startsWith('/speak')) {
         const textToSpeak = cleanCmd.slice(6).trim();
         if (!textToSpeak) {
