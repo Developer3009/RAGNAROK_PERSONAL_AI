@@ -1138,6 +1138,69 @@
       }
     };
 
+    let _activeSpeakGen = 0;
+    let _cachedFemaleVoice = null;
+    let _speakStartedAt = 0;
+    window._activeUtterance = null;
+
+    function _splitSpeechChunks(text, maxLen = 180) {
+      const parts = text.match(/[^.!?]+[.!?]*/g) || [text];
+      const chunks = [];
+      let cur = '';
+      for (const raw of parts) {
+        const s = raw.trim();
+        if (!s) continue;
+        if (!cur) {
+          cur = s;
+        } else if ((cur.length + 1 + s.length) <= maxLen) {
+          cur += ' ' + s;
+        } else {
+          chunks.push(cur);
+          cur = s;
+        }
+        while (cur.length > maxLen) {
+          let cut = cur.lastIndexOf(' ', maxLen);
+          if (cut < 40) cut = maxLen;
+          chunks.push(cur.slice(0, cut).trim());
+          cur = cur.slice(cut).trim();
+        }
+      }
+      if (cur) chunks.push(cur);
+      return chunks;
+    }
+
+    function pickFemaleVoice() {
+      if (!('speechSynthesis' in window)) return null;
+      const voices = window.speechSynthesis.getVoices() || [];
+      if (!voices.length) return _cachedFemaleVoice;
+      if (_cachedFemaleVoice && voices.some(v => v.name === _cachedFemaleVoice.name && v.lang === _cachedFemaleVoice.lang)) {
+        return _cachedFemaleVoice;
+      }
+      const preferred = [
+        'google us english', 'google uk english female',
+        'microsoft aria', 'microsoft jenny', 'microsoft zira', 'microsoft sonia', 'microsoft libby',
+        'samantha', 'victoria', 'karen', 'moira', 'tessa', 'fiona', 'serena', 'susan',
+        'allison', 'ava', 'emma', 'zoe', 'natasha', 'kate',
+        'female', 'woman'
+      ];
+      const enVoices = voices.filter(v => (v.lang || '').toLowerCase().startsWith('en'));
+      const pool = enVoices.length ? enVoices : voices;
+      for (const kw of preferred) {
+        const hit = pool.find(v => (v.name || '').toLowerCase().includes(kw));
+        if (hit) { _cachedFemaleVoice = hit; return hit; }
+      }
+      const anyFemale = voices.find(v => (v.name || '').toLowerCase().includes('female'));
+      _cachedFemaleVoice = anyFemale || pool[0] || null;
+      return _cachedFemaleVoice;
+    }
+
+    if ('speechSynthesis' in window && typeof window.speechSynthesis.onvoiceschanged !== 'undefined') {
+      window.speechSynthesis.onvoiceschanged = () => {
+        _cachedFemaleVoice = null;
+        pickFemaleVoice();
+      };
+    }
+
     window.speakAnswer = function(text) {
       if (!text) return;
       const clean = text
@@ -1147,18 +1210,25 @@
         .trim();
       if (!clean) return;
 
+      const gen = ++_activeSpeakGen;
+
       if ('speechSynthesis' in window) {
         try {
+          const synth = window.speechSynthesis;
+          const chunks = _splitSpeechChunks(clean.slice(0, 1200), 180);
+          if (!chunks.length) return;
+
+          const wasBusy = synth.speaking || synth.pending;
           isRagnarokSpeaking = true;
+          _speakStartedAt = Date.now();
           currentSpokenNormalized = clean.toLowerCase().replace(/[^a-z0-9\s]/g, ' ').replace(/\s+/g, ' ').trim();
           stopWakeWordListener();
           stopBargeInListener();
-          window.speechSynthesis.cancel();
-          const u = new SpeechSynthesisUtterance(clean.slice(0, 800));
-          u.lang = 'en-US';
-          u.rate = 1.05;
-          u.pitch = 1.0;
-          const finishSpeaking = () => {
+          synth.cancel();
+
+          const finishAll = () => {
+            if (gen !== _activeSpeakGen) return;
+            window._activeUtterance = null;
             isRagnarokSpeaking = false;
             currentSpokenNormalized = '';
             if (bargeInRec && bargeInRec._interrupted) {
@@ -1171,21 +1241,65 @@
             }
             scheduleAfterTurnListening(650);
           };
-          u.onstart = () => {
-            if (window.aiVoiceState && typeof window.aiVoiceState.setMode === 'function') {
-              window.aiVoiceState.setMode('speaking');
+
+          const speakChunk = (idx) => {
+            if (gen !== _activeSpeakGen) return;
+            if (idx >= chunks.length) {
+              finishAll();
+              return;
             }
-            startBargeInListener();
+            const u = new SpeechSynthesisUtterance(chunks[idx]);
+            window._activeUtterance = u; // Prevent Chrome GC from cutting speech mid-sentence
+            const voice = pickFemaleVoice();
+            if (voice) {
+              u.voice = voice;
+              u.lang = voice.lang || 'en-US';
+            } else {
+              u.lang = 'en-US';
+            }
+            u.rate = 1.02;
+            u.pitch = 1.08;
+            u.onstart = () => {
+              if (gen !== _activeSpeakGen) return;
+              if (idx === 0) {
+                _speakStartedAt = Date.now();
+                if (window.aiVoiceState && typeof window.aiVoiceState.setMode === 'function') {
+                  window.aiVoiceState.setMode('speaking');
+                }
+                startBargeInListener();
+              }
+            };
+            u.onend = () => {
+              if (gen !== _activeSpeakGen) return;
+              speakChunk(idx + 1);
+            };
+            u.onerror = (ev) => {
+              if (gen !== _activeSpeakGen) return;
+              if (ev && ev.error === 'interrupted') {
+                finishAll();
+                return;
+              }
+              speakChunk(idx + 1);
+            };
+            try { synth.resume(); } catch(e) {}
+            synth.speak(u);
           };
-          u.onend = finishSpeaking;
-          u.onerror = finishSpeaking;
-          window.speechSynthesis.speak(u);
+
+          // Avoid Chrome race where cancel() immediately followed by speak() drops the utterance
+          if (wasBusy) {
+            setTimeout(() => speakChunk(0), 60);
+          } else {
+            speakChunk(0);
+          }
           return;
         } catch(e) {
+          if (gen !== _activeSpeakGen) return;
+          window._activeUtterance = null;
           isRagnarokSpeaking = false;
           currentSpokenNormalized = '';
           stopBargeInListener();
-          console.warn('SpeechSynthesis error, falling back to backend TTS:', e);
+          console.warn('SpeechSynthesis error (skipping server TTS to prevent double voice):', e);
+          return;
         }
       }
 
@@ -1203,6 +1317,7 @@
         },
         body: JSON.stringify({ text: clean.slice(0, 400) })
       }).finally(() => {
+        if (gen !== _activeSpeakGen) return;
         isRagnarokSpeaking = false;
         if (!isVoiceListening && window.aiVoiceState && window.aiVoiceState.currentMode === 'speaking') {
           window.aiVoiceState.setMode('idle');
@@ -1347,13 +1462,16 @@
       if (!currentSpokenNormalized) return false;
       const norm = rawPhrase.toLowerCase().replace(/[^a-z0-9\s]/g, ' ').replace(/\s+/g, ' ').trim();
       if (!norm) return true;
+      // Ignore very short 1-word fragments that are almost always TTS bleed / noise
+      const words = norm.split(' ').filter(Boolean);
+      const isControlCmd = /^(?:(?:hey|ok|okay|hi)\s+)?june$|^(?:stop|quiet|shut up|cancel|wait|pause)$/.test(norm);
+      if (words.length === 1 && !isControlCmd) return true;
       // Exact substring match against what Ragnarok is currently speaking -> speaker echo
       if (norm.length >= 4 && currentSpokenNormalized.includes(norm)) return true;
-      const words = norm.split(' ').filter(Boolean);
       if (words.length >= 2) {
         const spokenWords = new Set(currentSpokenNormalized.split(' '));
         const overlap = words.filter(w => spokenWords.has(w)).length / words.length;
-        if (overlap >= 0.75) return true;
+        if (overlap >= 0.5) return true;
       }
       return false;
     }
@@ -1383,14 +1501,21 @@
             const phrase = (res[0].transcript || '').trim();
             if (!phrase) continue;
 
-            // Ignore Ragnarok's own TTS speaker echo while speaking
-            if (!rec._interrupted && isEchoOfSpokenText(phrase)) {
-              continue;
+            // Ignore Ragnarok's own TTS speaker echo and brief startup bleed
+            if (!rec._interrupted) {
+              if ((Date.now() - _speakStartedAt) < 700) continue;
+              if (isEchoOfSpokenText(phrase)) continue;
+              const isControlCmd = /^(?:(?:hey|ok|okay|hi)\s+)?june\b|^(?:stop|quiet|shut up|cancel|wait|pause)\b/i.test(phrase);
+              if (!res.isFinal && !isControlCmd && phrase.split(/\s+/).filter(Boolean).length < 3) {
+                continue;
+              }
             }
 
             // User spoke something new while Ragnarok was speaking -> barge-in immediately!
             if (!rec._interrupted) {
               rec._interrupted = true;
+              _activeSpeakGen++;
+              window._activeUtterance = null;
               isRagnarokSpeaking = false;
               currentSpokenNormalized = '';
               if ('speechSynthesis' in window) {

@@ -1602,6 +1602,12 @@ def channels_status(_: str = Depends(verify_token)) -> dict[str, Any]:
     return state.channels.status()
 
 
+@app.get("/api/storage/status")
+def storage_status(verify: bool = False, _: str = Depends(verify_token)) -> dict[str, Any]:
+    from ragnarok.storage import get_storage_status
+    return get_storage_status(verify=verify)
+
+
 @app.post("/api/channels/webhook/{channel}")
 async def channels_webhook(
     channel: str,

@@ -70,6 +70,10 @@ playwright>=1.49            # Headless Chromium browser automation
 # ── Innovation #11: Experience Replay Buffer & Playbooks ─────────────────────
 # (Uses stdlib sqlite3, json, struct + existing LLM embeddings)
 
+# Optional Cloud Storage Backends (Neon Postgres, Redis; Pinecone uses httpx)
+psycopg[binary]>=3.2
+redis>=5.0
+
 # Testing & Quality Assurance
 pytest>=8.0
 pytest-asyncio>=0.23
