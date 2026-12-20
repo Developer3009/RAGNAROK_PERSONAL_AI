@@ -124,9 +124,9 @@ class DoomLoopDetector:
                 f"LOOP GUARD BLOCKED: '{tool_name}' with identical arguments already ran {len(same_sig_entries)} times "
                 f"this turn. Stop repeating it and synthesize your answer or try a different tool."
             )
-        if len(same_sig_entries) >= 2 and len({e["result_hash"] for e in same_sig_entries[-2:]}) == 1:
+        if len(same_sig_entries) >= max(3, self.max_identical_calls) and len({e["result_hash"] for e in same_sig_entries[-2:]}) == 1:
             return True, (
-                f"STALL DETECTED: '{tool_name}' returned the exact same output twice with no progress. "
+                f"STALL DETECTED: '{tool_name}' returned the exact same output repeatedly with no progress. "
                 f"Do not call it again with the same arguments."
             )
 

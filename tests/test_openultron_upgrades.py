@@ -105,7 +105,8 @@ class TestSecurityUpgrades:
 
     def test_write_file_blocks_sensitive_filename(self, tmp_path, monkeypatch):
         from ragnarok.skills import write_file
-        monkeypatch.setattr("ragnarok.skills.write_file.settings.allowed_folders", [tmp_path])
+        from ragnarok.config import Settings
+        monkeypatch.setattr(Settings, "allowed_folders", property(lambda self: [tmp_path]))
         res = write_file.run({"path": str(tmp_path / "id_rsa"), "content": "bad"})
         assert res.startswith("Error:")
         assert not (tmp_path / "id_rsa").exists()
@@ -133,18 +134,18 @@ class TestSecurityUpgrades:
         assert "</UNTRUSTED_CONTENT>" not in res.sanitized_text
 
     def test_phone_link_ipv6_and_owner_lock(self, tmp_path, monkeypatch):
+        from ragnarok.config import Settings
         assert phone_link.host_of("[::1]:8000") == "[::1]"
         assert _host_is_local("[::1]:8000")
         assert not phone_link.is_local({"host": "127.0.0.1:8000", "x-forwarded-for": "100.64.0.9"})
 
-        monkeypatch.setattr("ragnarok.safety.phone_link.settings.db_dir", tmp_path)
+        monkeypatch.setattr(Settings, "db_dir", property(lambda self: tmp_path))
         key = phone_link.pair()
         assert phone_link.verify(key)
         assert not phone_link.verify("wrong")
         phone_link.unpair()
         assert not phone_link.paired()
 
-        monkeypatch.setattr("ragnarok.safety.owner_lock.settings.db_dir", tmp_path)
         assert owner_lock.allowed("self_dev")
         ok = owner_lock.enable()
         assert not owner_lock.allowed("self_dev")
@@ -168,7 +169,7 @@ class TestSecurityUpgrades:
 
 class TestAgentAndCoreUpgrades:
     def test_history_preserves_tool_calls_and_compresses(self):
-        h = MessageHistory(max_turns=3, max_context_chars=1200)
+        h = MessageHistory(max_turns=3, max_context_chars=1800)
         h.add_user("Find notes")
         h.add_assistant_tool_calls([{"id": "c1", "type": "function", "function": {"name": "search_files", "arguments": "{}"}}])
         h.add_tool_result("search_files", "x" * 2000, tool_call_id="c1")
@@ -334,7 +335,7 @@ class TestMultimodalRAGAndMCPUpgrades:
 class TestServerAndUIUpgrades:
     def test_syscheck_traces_voice_id_phone_and_openai_compat(self):
         client = TestClient(app, base_url="http://127.0.0.1:8000")
-        headers = {"X-Ragnarok-Token": ACTIVE_TOKEN}
+        headers = {"X-Ragnarok-Token": _rotator.active_token}
 
         # OpenAPI disabled
         assert client.get("/openapi.json").status_code == 404

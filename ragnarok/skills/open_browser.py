@@ -502,7 +502,11 @@ def run(args: dict[str, Any]) -> str:
     target_label: str = target.title()
 
     if url:
-        if not re.match(r"^[a-zA-Z][a-zA-Z0-9+.-]*://", url):
+        # Block dangerous non-HTTP schemes even without '//' (e.g. javascript:alert(1), data:text/html,...)
+        m_scheme = re.match(r"^([a-zA-Z][a-zA-Z0-9+.-]*):", url)
+        if m_scheme and m_scheme.group(1).lower() not in ("http", "https"):
+            return f"Error: Blocked unsafe URL scheme '{m_scheme.group(1).lower()}:'."
+        if not re.match(r"^https?://", url, re.IGNORECASE):
             url = f"https://{url}"
         parsed = urllib.parse.urlparse(url)
         if parsed.scheme.lower() not in ("http", "https") or not parsed.hostname:

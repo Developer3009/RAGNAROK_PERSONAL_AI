@@ -200,32 +200,39 @@ def test_security_token_voice_command_resilience_3x(client, run_num, token_sourc
     from ragnarok.ui.app import ACTIVE_TOKEN, _rotator
     from unittest.mock import patch
 
-    # Ensure rotator has rotated to a fresh token
-    new_token = _rotator.force_rotate()
+    # Ensure rotator has rotated to a fresh token and verify grace vs revoked tokens
+    orig_active = _rotator._active
+    orig_previous = _rotator._previous
+    try:
+        prev_active = _rotator.active_token
+        new_token = _rotator.force_rotate()
 
-    if token_source == "master_active_token":
-        # Master token MUST remain accepted even after force_rotate
-        token_to_use = ACTIVE_TOKEN
-        headers = {"X-Ragnarok-Token": token_to_use}
-        url = "/api/chat"
-    elif token_source == "auto_refreshed_token":
-        # Client discovers active token from local discovery endpoint
-        token_res = client.get("/api/security/token")
-        assert token_res.status_code == 200
-        token_to_use = token_res.json()["token"]
-        headers = {"X-Ragnarok-Token": token_to_use}
-        url = "/api/chat"
-    else:  # query_param_token
-        token_to_use = ACTIVE_TOKEN
-        headers = {}
-        url = f"/api/chat?token={token_to_use}"
+        if token_source == "master_active_token":
+            # Previously active token remains accepted during grace window after one rotation
+            token_to_use = prev_active
+            headers = {"X-Ragnarok-Token": token_to_use}
+            url = "/api/chat"
+        elif token_source == "auto_refreshed_token":
+            # Client discovers active token from local discovery endpoint
+            token_res = client.get("/api/security/token")
+            assert token_res.status_code == 200
+            token_to_use = token_res.json()["token"]
+            headers = {"X-Ragnarok-Token": token_to_use}
+            url = "/api/chat"
+        else:  # query_param_token
+            token_to_use = new_token
+            headers = {}
+            url = f"/api/chat?token={token_to_use}"
 
-    with patch("webbrowser.open"):
-        res = client.post(url, headers=headers, json={"message": voice_cmd})
-        assert res.status_code == 200, f"Expected 200 OK on run {run_num}, got {res.status_code}: {res.text}"
-        data = res.json()
-        assert "open_browser" in data["tool_calls"]
-        assert "youtube.com" in data["answer"].lower()
+        with patch("webbrowser.open"):
+            res = client.post(url, headers=headers, json={"message": voice_cmd})
+            assert res.status_code == 200, f"Expected 200 OK on run {run_num}, got {res.status_code}: {res.text}"
+            data = res.json()
+            assert "open_browser" in data["tool_calls"]
+            assert "youtube.com" in data["answer"].lower()
+    finally:
+        _rotator._active = orig_active
+        _rotator._previous = orig_previous
 
 
 

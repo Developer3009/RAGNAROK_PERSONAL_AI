@@ -86,8 +86,12 @@ class Plan:
         return None
 
     def active_step(self) -> PlanStep | None:
+        # Prefer explicit in_progress steps (e.g. auto-inserted recovery) before pending steps
         for step in self.steps:
-            if step.status in ("pending", "in_progress"):
+            if step.status == "in_progress":
+                return step
+        for step in self.steps:
+            if step.status == "pending":
                 return step
         return None
 
@@ -259,7 +263,7 @@ class Planner:
 
         failed_step.mark_failed(error_message)
 
-        # Insert recovery step right after the failed step so active_step() selects it BEFORE later pending steps
+        # Append recovery step marked in_progress — active_step() prioritizes in_progress ahead of pending
         recovery_desc = f"Diagnose/resolve failure in step {failed_step_id}: {error_message[:80]}"
         new_step_id = len(plan.steps) + 1
         recovery_step = PlanStep(
@@ -268,11 +272,10 @@ class Planner:
             status="in_progress",
             notes=f"Auto-inserted recovery for step {failed_step_id}",
         )
-        insert_idx = next((i + 1 for i, s in enumerate(plan.steps) if s.step_id == failed_step_id), len(plan.steps))
-        plan.steps.insert(insert_idx, recovery_step)
+        plan.steps.append(recovery_step)
         plan.status = "in_progress"
         plan.updated_at = time.time()
-        logger.info("Replanned: inserted recovery step %d after failed step %d", new_step_id, failed_step_id)
+        logger.info("Replanned: appended recovery step %d for failed step %d", new_step_id, failed_step_id)
         return plan
 
     def _decompose_with_llm(self, goal: str, available_tools: list[str] | None) -> list[dict[str, Any]]:

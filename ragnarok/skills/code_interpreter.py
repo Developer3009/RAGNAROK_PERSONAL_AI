@@ -74,19 +74,18 @@ _SANDBOX_OPEN_PRELUDE = """
 import builtins as _rk_builtins
 import os as _rk_os
 
-_rk_orig_open = _rk_builtins.open
-_rk_ws = _rk_os.path.realpath(_rk_os.getcwd())
+def _rk_make_safe_open(_orig_open, _os_mod, _ws):
+    def _rk_safe_open(file, *args, **kwargs):
+        if isinstance(file, int):
+            raise PermissionError("Numeric file descriptor open blocked in sandbox.")
+        target = _os_mod.path.realpath(_os_mod.path.join(_ws, str(file)))
+        if _os_mod.path.commonpath([_ws, target]) != _ws:
+            raise PermissionError(f"Sandbox blocked file access outside workspace: {file}")
+        return _orig_open(target, *args, **kwargs)
+    return _rk_safe_open
 
-def _rk_safe_open(file, *args, **kwargs):
-    if isinstance(file, int):
-        raise PermissionError("Numeric file descriptor open blocked in sandbox.")
-    target = _rk_os.path.realpath(_rk_os.path.join(_rk_ws, str(file)))
-    if _rk_os.path.commonpath([_rk_ws, target]) != _rk_ws:
-        raise PermissionError(f"Sandbox blocked file access outside workspace: {file}")
-    return _rk_orig_open(target, *args, **kwargs)
-
-_rk_builtins.open = _rk_safe_open
-del _rk_builtins, _rk_os, _rk_orig_open, _rk_ws, _rk_safe_open
+_rk_builtins.open = _rk_make_safe_open(_rk_builtins.open, _rk_os, _rk_os.path.realpath(_rk_os.getcwd()))
+del _rk_builtins, _rk_os, _rk_make_safe_open
 """.lstrip()
 
 

@@ -87,6 +87,14 @@ class PermissionManager:
         self.role = role
         logger.info("PermissionManager active role set to: %s", role)
 
+    @property
+    def active_role(self) -> str | None:
+        return self.role
+
+    @active_role.setter
+    def active_role(self, value: str) -> None:
+        self.set_role(value)
+
     # ── Policy management ──────────────────────────────────────────────────────
 
     def allow(self, tool_name: str, reason: str = "", max_calls: int | None = None) -> None:

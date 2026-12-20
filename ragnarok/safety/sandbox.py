@@ -96,7 +96,7 @@ class PathSandbox:
         # Protected / sensitive file check (OpenUltron 30+ pattern parity)
         if is_sensitive_file(candidate) or is_sensitive_file(resolved):
             raise SandboxViolation(
-                f"Access to protected/sensitive file '{resolved.name}' is strictly forbidden for agent tools."
+                f"Access to protected system file '{resolved.name}' is strictly forbidden for agent tools."
             )
 
         # Allowlist check
@@ -126,7 +126,7 @@ class PathSandbox:
         for _ in range(max_hops):
             if is_sensitive_file(cur):
                 raise SandboxViolation(
-                    f"Access to protected/sensitive path '{cur.name}' is strictly forbidden for agent tools."
+                    f"Access to protected system file '{cur.name}' is strictly forbidden for agent tools."
                 )
             try:
                 if not cur.is_symlink():

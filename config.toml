@@ -58,7 +58,7 @@ allowed_skills   = ["*"]
 require_approval = ["write_file"]
 
 [permissions.roles.operator]
-allowed_skills   = ["get_time", "read_file", "search_files", "list_dir", "add_note", "remember", "fetch_web", "write_file"]
+allowed_skills   = ["get_time", "read_file", "search_files", "list_dir", "add_note", "remember", "fetch_web", "write_file", "open_browser", "rag_search", "agenda_manager", "stock_market", "tavily_news", "video_summarizer", "voice_listen", "voice_speak", "playbook", "council_plan", "automation_manager"]
 require_approval = ["write_file", "add_note"]
 
 [permissions.roles.guest]

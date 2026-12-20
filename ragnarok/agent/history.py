@@ -122,12 +122,21 @@ class MessageHistory:
         if self.total_chars() <= budget:
             return
 
-        # Stage 1: Truncate older tool payloads
+        # Stage 1: Truncate older tool payloads; if still over budget, trim any single oversized tool payload
         cutoff = max(0, len(self._messages) - 2)
         for i in range(cutoff):
             msg = self._messages[i]
             if msg.role == "tool" and len(msg.content) > 600:
                 msg.content = msg.content[:400] + "\n[...compressed tool output...]\n" + msg.content[-120:]
+        if self.total_chars() > budget:
+            per_tool_cap = max(300, budget // 2)
+            for msg in self._messages:
+                if msg.role == "tool" and len(msg.content) > per_tool_cap:
+                    msg.content = (
+                        msg.content[: per_tool_cap - 140]
+                        + "\n[...compressed tool output...]\n"
+                        + msg.content[-100:]
+                    )
         if self.total_chars() <= budget:
             return
 
@@ -192,13 +201,22 @@ class MessageHistory:
                 del self._messages[first_idx:end_idx]
 
     def _trim(self) -> None:
-        # Stage 1: Compress old tool outputs first when over char budget
+        # Stage 1: Compress oversized tool outputs before dropping whole turn groups
         if self.total_chars() > self._max_context_chars:
             cutoff = max(0, len(self._messages) - 2)
             for i in range(cutoff):
                 msg = self._messages[i]
                 if msg.role == "tool" and len(msg.content) > 600:
                     msg.content = msg.content[:400] + "\n[...compressed...]\n" + msg.content[-120:]
+        if self.total_chars() > self._max_context_chars:
+            per_tool_cap = max(300, self._max_context_chars // 2)
+            for msg in self._messages:
+                if msg.role == "tool" and len(msg.content) > per_tool_cap:
+                    msg.content = (
+                        msg.content[: per_tool_cap - 140]
+                        + "\n[...compressed...]\n"
+                        + msg.content[-100:]
+                    )
         self._drop_oldest_turn_group_until(self._max_context_chars)
 
     # ── Snapshot / restore ────────────────────────────────────────────────────
