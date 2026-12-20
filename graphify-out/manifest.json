@@ -156,9 +156,9 @@
     "semantic_hash": "9155ce6331d169e93bdbcb57bb45164e"
   },
   "ragnarok/llm.py": {
-    "mtime": 1797546340.171395,
-    "seen": 1797593317.4208817,
-    "ast_hash": "5a1bcaed2931ced8b9c8458d84d701fe",
+    "mtime": 1797771012.5441475,
+    "seen": 1797771216.0657468,
+    "ast_hash": "66d1fcf06135ab14521bbc4510eda365",
     "semantic_hash": ""
   },
   "ragnarok/logging_setup.py": {
@@ -762,22 +762,22 @@
     "semantic_hash": "e9618e9bd48d66837e279bd880e7ce69"
   },
   "PROJECT_EXPLANATION.md": {
-    "mtime": 1797512565.0526369,
-    "seen": 1797535092.2453916,
-    "ast_hash": "a8cde4793c805e80c53ac0310f824d5d",
-    "semantic_hash": "a8cde4793c805e80c53ac0310f824d5d"
+    "mtime": 1797771036.4205678,
+    "seen": 1797771216.065879,
+    "ast_hash": "6ef9280c6d071b88833e753bf232e279",
+    "semantic_hash": ""
   },
   "README.md": {
-    "mtime": 1797512565.0526369,
-    "seen": 1797535092.2453926,
-    "ast_hash": "a877c8ca43a265e6995ae0ca12a22d9a",
-    "semantic_hash": "a877c8ca43a265e6995ae0ca12a22d9a"
+    "mtime": 1797771036.410568,
+    "seen": 1797771216.06588,
+    "ast_hash": "cea31e9c5cbe64290998986f5ded50ab",
+    "semantic_hash": ""
   },
   "SYSTEM_ARCHITECTURE.md": {
-    "mtime": 1797512565.0526369,
-    "seen": 1797535092.2453935,
-    "ast_hash": "0007fd9fff7928311ea43c95bc7a0d4a",
-    "semantic_hash": "0007fd9fff7928311ea43c95bc7a0d4a"
+    "mtime": 1797771036.4155679,
+    "seen": 1797771216.0658813,
+    "ast_hash": "1130cc11fb9e6fbb97a71dca87f94459",
+    "semantic_hash": ""
   },
   "index.html": {
     "mtime": 1797543297.2611368,
@@ -834,27 +834,39 @@
     "semantic_hash": ""
   },
   ".planning/graphs/graph.json": {
-    "mtime": 1797545539.8445675,
-    "seen": 1797593317.4208486,
-    "ast_hash": "af61192c51e3d8827bd4e61cb97f698b",
+    "mtime": 1797593317.563444,
+    "seen": 1797771216.0657132,
+    "ast_hash": "7f2d0a27ee7e1241923114e4a326d995",
     "semantic_hash": ""
   },
   ".planning/graphs/GRAPH_REPORT.md": {
-    "mtime": 1797545539.8463948,
-    "seen": 1797593317.4210021,
-    "ast_hash": "a770410ffefab750dc75af2df470ff2e",
+    "mtime": 1797593317.5654652,
+    "seen": 1797771216.065874,
+    "ast_hash": "44272052da04ed5d40d09f1b40219fc2",
     "semantic_hash": ""
   },
   ".planning/graphs/graph.html": {
-    "mtime": 1797545539.8461025,
-    "seen": 1797593317.4210048,
-    "ast_hash": "fa68f2e42cf3d6f74afa69be48ebda97",
+    "mtime": 1797593317.565253,
+    "seen": 1797771216.0658755,
+    "ast_hash": "02cb28b5801bd175987fdea0fd816cbf",
     "semantic_hash": ""
   },
   "ragnarok/skills/video_summarizer.py": {
     "mtime": 1797543178.892452,
     "seen": 1797543329.7662263,
     "ast_hash": "1de22e133e1e96d5a5681fbf0becd101",
+    "semantic_hash": ""
+  },
+  ".planning/ROADMAP.md": {
+    "mtime": 1797771036.4305675,
+    "seen": 1797771216.0658715,
+    "ast_hash": "43906e8266d4969d007464e5c7ef6abe",
+    "semantic_hash": ""
+  },
+  ".planning/STATE.md": {
+    "mtime": 1797771036.4255676,
+    "seen": 1797771216.065873,
+    "ast_hash": "56dc58cb3abb9fc5464d3b0b6b36a981",
     "semantic_hash": ""
   }
 }
