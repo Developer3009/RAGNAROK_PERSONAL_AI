@@ -232,11 +232,15 @@ class Settings:
         return float(self._raw.get("safety", {}).get("approval_timeout_sec", 60.0))
 
     @property
+    def mcp_hub_config(self) -> dict[str, Any]:
+        return dict(self._raw.get("mcp_hub", {}))
+
+    @property
     def auto_approve(self) -> bool:
         env_val = os.environ.get("RAGNAROK_AUTO_APPROVE")
         if env_val is not None:
             return env_val.strip().lower() in ("1", "true", "yes", "on")
-        return bool(self._raw.get("safety", {}).get("auto_approve", True))
+        return bool(self._raw.get("safety", {}).get("auto_approve", False))
 
     @property
     def active_role(self) -> str:

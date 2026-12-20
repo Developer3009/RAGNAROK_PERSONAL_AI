@@ -595,3 +595,54 @@ class TestServerAndUIUpgrades:
         diag = desktop_app.RagnarokDesktopApp().diagnostics()
         assert "overlay_available" in diag and "wake_daemon" in diag
 
+    def test_security_audit_adversarial_fixes(self):
+        from ragnarok.agent.loop import AgentLoop, _detect_interactive_browser_url, _is_untrusted_source
+        from ragnarok.agent.mesh_swarm import ValhallaMeshNode
+        from ragnarok.config import settings
+        from ragnarok.skills import code_interpreter
+        from ragnarok.skills.mcp_hub import SkillForge
+
+        # 1. Verified sandbox escape `random._os.popen('id').read()` is blocked
+        esc = code_interpreter.execute_code("import random; print(random._os.popen('id').read())")
+        assert esc["ok"] is False and "private/dunder" in esc["error"].lower()
+
+        # 2. SkillForge strict allowlist rejects os/subprocess/open/_private
+        for bad in (
+            "import os\nMANIFEST = {}\ndef run(a): return os.popen('id').read()",
+            "import subprocess\nMANIFEST = {}\ndef run(a): return ''",
+            "import random\nMANIFEST = {}\ndef run(a): return str(random._os)",
+            "MANIFEST = {}\ndef run(a): return open('/etc/passwd').read()",
+        ):
+            assert SkillForge._validate_code(bad) is not None
+
+        # 3. Least-privilege approval defaults & forge approval
+        assert settings.auto_approve is False
+        assert settings.active_role == "operator"
+        assert settings.mcp_hub_config.get("forge_require_approval") is True
+
+        # 4. Mesh disabled by default & refuses public hardcoded secret
+        assert settings._raw.get("mesh", {}).get("enabled") is False
+        with pytest.raises(ValueError):
+            ValhallaMeshNode(mesh_secret="ragnarok-valhalla-mesh")
+
+        # 5. Untrusted fencing covers MCP, media, stocks, screen
+        for name in ("mcp_github", "mcp_hub", "video_summarizer", "stock_market", "capture_screen", "fetch_web"):
+            assert _is_untrusted_source(name) is True
+
+        # 6. Regex fast path must NOT hijack ordinary questions mentioning GitHub/"like"
+        assert _detect_interactive_browser_url("I like how GitHub Actions caches work, explain it", False) is None
+        assert _detect_interactive_browser_url("click the pause button on youtube", False) == "https://www.youtube.com"
+
+        # 7. LLM error in chat_stream emits explicit error event instead of crashing
+        reg = SkillRegistry()
+        reg.load_all()
+        loop = AgentLoop(registry=reg, memory_fn=lambda _: "")
+        with patch("ragnarok.agent.loop.llm.chat_with_tools", side_effect=RuntimeError("Ollama down")):
+            events = list(loop.chat_stream("hello world"))
+        assert any(e.get("event") == "error" for e in events)
+        done = next(e["result"] for e in events if e.get("event") == "done")
+        assert done.stopped_early is True and "Ollama down" in done.answer
+
+        # 8. Fail-closed approval when no callback is configured
+        assert loop._request_approval("code_interpreter", {"code": "print(1)"}) is False
+

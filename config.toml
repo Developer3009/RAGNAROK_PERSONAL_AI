@@ -51,18 +51,18 @@ daily_brief_time = "08:00"
 [safety]
 default_risk_level   = "low"
 approval_timeout_sec = 60
-auto_approve         = true
+auto_approve         = false
 
 [permissions]
-active_role = "admin"
+active_role = "operator"
 
 [permissions.roles.admin]
 allowed_skills   = ["*"]
-require_approval = []
+require_approval = ["write_file", "code_interpreter", "web_agent", "gui_action", "email_client", "mcp_hub"]
 
 [permissions.roles.operator]
 allowed_skills   = ["get_time", "read_file", "search_files", "list_dir", "add_note", "remember", "fetch_web", "write_file", "open_browser", "rag_search", "agenda_manager", "stock_market", "tavily_news", "video_summarizer", "voice_listen", "voice_speak", "playbook", "council_plan", "automation_manager"]
-require_approval = []
+require_approval = ["write_file", "code_interpreter", "web_agent", "gui_action", "email_client", "mcp_hub"]
 
 [permissions.roles.guest]
 allowed_skills   = ["get_time", "read_file", "remember"]
@@ -89,9 +89,9 @@ max_hops             = 3               # Max multi-hop traversal depth
 
 # ── Innovation #3: P2P Mesh Swarm (Valhalla Cluster) ─────────────────────────
 [mesh]
-enabled              = true
+enabled              = false
 port                 = 47890           # TCP port for mesh communication
-secret               = "ragnarok-valhalla-mesh"  # Shared mesh authentication secret
+secret               = ""              # Per-install secret auto-generated in db/.mesh_secret or RAGNAROK_MESH_SECRET
 prefer_capability    = "gpu"           # Capability to prefer when routing tasks to peers
 
 # ── Innovation #4: Streaming Voice Pipeline ──────────────────────────────────
@@ -108,7 +108,7 @@ silence_duration_sec = 1.5            # Seconds of silence to stop recording
 [mcp_hub]
 enabled              = true
 auto_forge_enabled   = true            # Allow LLM to generate and register new skills
-forge_require_approval = false         # Directly approve forged skills by default
+forge_require_approval = true          # Require user approval & quarantine before activating forged skills
 
 # ── Innovation #6: Shadow Worker ─────────────────────────────────────────────
 [shadow_worker]

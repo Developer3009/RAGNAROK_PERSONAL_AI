@@ -567,7 +567,26 @@ class SkillForge:
         if not skill_name:
             return "Forge failed: could not determine skill name from generated code."
 
-        # Write to skills directory
+        # Write generated skill to quarantine folder until user explicitly approves it
+        require_approval = bool(settings.mcp_hub_config.get("forge_require_approval", True))
+        if require_approval:
+            quarantine_dir = settings.data_dir / "forged_quarantine"
+            quarantine_dir.mkdir(parents=True, exist_ok=True)
+            q_file = quarantine_dir / f"{skill_name}.py"
+            if q_file.exists():
+                return f"Quarantined skill '{skill_name}' already exists at {q_file}. Review or remove it first."
+            try:
+                q_file.write_text(raw_code, encoding="utf-8")
+                logger.info("Auto-Forge: quarantined unapproved skill '%s' at %s", skill_name, q_file)
+            except Exception as exc:
+                return f"Forge failed (quarantine write): {exc}"
+            return (
+                f"🛡️ Auto-Forge QUARANTINED: skill '{skill_name}' requires explicit approval before activation.\n"
+                f"Review file: {q_file}\n"
+                "It has NOT been imported or executed."
+            )
+
+        # Write to skills directory only when explicitly permitted without approval
         skill_file = self._skills_dir / f"{skill_name}.py"
         if skill_file.exists():
             return f"Skill '{skill_name}' already exists at {skill_file}. Use a different name."
@@ -618,52 +637,49 @@ class SkillForge:
     @staticmethod
     def _validate_code(code: str) -> str | None:
         """
-        Static validation: check for forbidden imports and syntax errors.
-        Returns error string or None if valid.
+        Strict static validation: enforce safe stdlib allowlist, block private/dunder
+        attribute escapes, dangerous builtins, and verify syntax via compile().
         """
-        # Syntax check
         try:
             tree = ast.parse(code)
         except SyntaxError as exc:
             return f"Syntax error: {exc}"
 
-        # Check for forbidden imports
-        forbidden = {
-            "boto3", "openai", "anthropic", "google.cloud", "azure",
-            "paramiko", "fabric", "socket", "ctypes", "pickle", "marshal",
+        allowed_imports = {
+            "ragnarok", "math", "cmath", "statistics", "decimal", "fractions", "random",
+            "json", "csv", "re", "string", "textwrap", "datetime", "time", "calendar",
+            "collections", "itertools", "functools", "operator", "heapq", "bisect",
+            "copy", "dataclasses", "typing", "enum", "hashlib", "hmac", "base64",
+            "uuid", "struct", "array", "numbers", "difflib", "pprint", "unicodedata",
+        }
+        blocked_builtins = {
+            "eval", "exec", "compile", "__import__", "open", "input", "breakpoint",
+            "getattr", "setattr", "delattr", "globals", "locals", "vars", "dir",
         }
         for node in ast.walk(tree):
             if isinstance(node, ast.Import):
                 for alias in node.names:
-                    if any(alias.name.startswith(f) for f in forbidden):
-                        return f"Forbidden import: {alias.name}"
+                    mod = alias.name.split(".")[0]
+                    if mod not in allowed_imports:
+                        return f"Blocked import in forged skill (not in allowlist): {alias.name}"
             elif isinstance(node, ast.ImportFrom):
-                module = node.module or ""
-                if any(module.startswith(f) for f in forbidden):
-                    return f"Forbidden import from: {module}"
+                mod = (node.module or "").split(".")[0]
+                if not mod or mod not in allowed_imports:
+                    return f"Blocked import from in forged skill (not in allowlist): {node.module}"
+            elif isinstance(node, ast.Attribute) and node.attr.startswith("_"):
+                return f"Blocked private/dunder attribute access in forged skill: {node.attr}"
+            elif isinstance(node, ast.Name) and node.id in blocked_builtins:
+                return f"Blocked builtin in forged skill: {node.id}"
 
-        # Must have MANIFEST and run()
         if "MANIFEST" not in code:
             return "Missing MANIFEST"
         if "def run(" not in code:
             return "Missing run() function"
 
-        # Sandbox test: load in isolated module with a timeout
         try:
-            spec = importlib.util.spec_from_loader("_forge_test", loader=None)
-            with tempfile.NamedTemporaryFile(mode="w", suffix=".py", delete=False) as tmp:
-                tmp.write(code)
-                tmp_path = tmp.name
-            try:
-                spec = importlib.util.spec_from_file_location("_forge_test", tmp_path)
-                mod = importlib.util.module_from_spec(spec)  # type: ignore
-                # Don't actually execute — just compile
-                compile(code, "<forge>", "exec")
-            finally:
-                Path(tmp_path).unlink(missing_ok=True)
+            compile(code, "<forge_validate>", "exec")
         except Exception as exc:
-            return f"Compilation error: {exc}"
-
+            return f"Compile check failed: {exc}"
         return None
 
     @staticmethod

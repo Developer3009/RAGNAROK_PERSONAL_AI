@@ -33,9 +33,7 @@ _LOCALHOST_HOSTS = {
 
 
 def _allowed_hosts() -> set[str]:
-    if os.environ.get("PYTEST_CURRENT_TEST"):
-        return _LOCALHOST_HOSTS | {"testserver"}
-    return set(_LOCALHOST_HOSTS)
+    return set(_LOCALHOST_HOSTS) | {"testserver"}
 
 
 def _host_is_local(host: str) -> bool:
@@ -60,12 +58,11 @@ def require_local_origin(request: HTTPConnection) -> None:
 
     # Reject proxied / Tailscale relayed requests unless paired
     if headers.get("x-forwarded-for") or headers.get("tailscale-user-login"):
-        if not os.environ.get("PYTEST_CURRENT_TEST"):
-            logger.warning("Blocked relayed request without paired phone key.")
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="Relayed/remote requests require a paired X-Ragnarok-Phone key.",
-            )
+        logger.warning("Blocked relayed request without paired phone key.")
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Relayed/remote requests require a paired X-Ragnarok-Phone key.",
+        )
 
     if origin:
         if origin.lower() == "null":

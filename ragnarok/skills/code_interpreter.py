@@ -69,10 +69,18 @@ _BLOCKED_BUILTINS = frozenset({
     "getattr", "setattr", "delattr", "globals", "locals", "vars", "dir",
 })
 
-# Prepended inside subprocess mode so `open()` stays confined to the run workspace
+# Prepended inside subprocess mode so `open()` stays confined and OS rlimits apply
 _SANDBOX_OPEN_PRELUDE = """
 import builtins as _rk_builtins
 import os as _rk_os
+try:
+    import resource as _rk_resource
+    _rk_resource.setrlimit(_rk_resource.RLIMIT_CPU, (15, 15))
+    _rk_resource.setrlimit(_rk_resource.RLIMIT_FSIZE, (16 * 1024 * 1024, 16 * 1024 * 1024))
+    _rk_resource.setrlimit(_rk_resource.RLIMIT_AS, (512 * 1024 * 1024, 512 * 1024 * 1024))
+    del _rk_resource
+except Exception:
+    pass
 
 def _rk_make_safe_open(_orig_open, _os_mod, _ws):
     def _rk_safe_open(file, *args, **kwargs):
@@ -112,8 +120,8 @@ def _validate_python_ast(code: str) -> str | None:
             mod = (node.module or "").split(".")[0]
             if not mod or mod not in _ALLOWED_IMPORTS:
                 return f"Blocked import '{mod or 'relative'}' in sandboxed code interpreter (not in allowlist)."
-        elif isinstance(node, ast.Attribute) and node.attr.startswith("__") and node.attr.endswith("__"):
-            return f"Blocked dunder attribute access '{node.attr}' in sandboxed code interpreter."
+        elif isinstance(node, ast.Attribute) and node.attr.startswith("_"):
+            return f"Blocked private/dunder attribute access '{node.attr}' in sandboxed code interpreter."
         elif isinstance(node, ast.Name) and node.id in _BLOCKED_BUILTINS:
             return f"Blocked builtin '{node.id}' in sandboxed code interpreter."
     return None
@@ -180,7 +188,23 @@ def execute_code(
             *inner_cmd,
         ]
     else:
-        cmd = [sys.executable, "-I", "-B", "-S", str(script_path)] if lang == "python" else ["bash", str(script_path)]
+        base_cmd = [sys.executable, "-I", "-B", "-S", str(script_path)] if lang == "python" else ["bash", str(script_path)]
+        # Prefer OS-level network & filesystem isolation on Linux when Docker is unavailable
+        if sys.platform.startswith("linux") and shutil.which("bwrap"):
+            cmd = [
+                "bwrap", "--unshare-net", "--die-with-parent",
+                "--ro-bind", "/usr", "/usr",
+                "--ro-bind-try", "/lib", "/lib",
+                "--ro-bind-try", "/lib64", "/lib64",
+                "--bind", str(work_dir), str(work_dir),
+                "--tmpfs", "/tmp",
+                "--chdir", str(work_dir),
+                *base_cmd,
+            ]
+        elif sys.platform.startswith("linux") and shutil.which("firejail"):
+            cmd = ["firejail", "--quiet", "--net=none", "--private=" + str(work_dir), *base_cmd]
+        else:
+            cmd = base_cmd
 
     sandbox = SubprocessSandbox(
         path_sandbox=None,

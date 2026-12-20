@@ -44,8 +44,15 @@ from ragnarok.skills.registry import SkillRegistry, registry as _default_registr
 logger = logging.getLogger(__name__)
 
 _EXTERNAL_UNTRUSTED_TOOLS = frozenset({
-    "fetch_web", "email_client", "tavily_news", "web_agent", "read_file", "rag_search",
+    "fetch_web", "email_client", "tavily_news", "web_agent", "read_file",
+    "search_files", "rag_search", "mcp_hub", "video_summarizer",
+    "stock_market", "capture_screen",
 })
+
+
+def _is_untrusted_source(tool_name: str) -> bool:
+    """Return True if output comes from external, file, web, media, screen, or MCP sources."""
+    return tool_name in _EXTERNAL_UNTRUSTED_TOOLS or tool_name.startswith("mcp_")
 
 
 @dataclass
@@ -89,13 +96,26 @@ _SCREEN_ACTION_RE = re.compile(
 
 
 def _detect_interactive_browser_url(user_input: str, live_active: bool) -> str | None:
-    """Return starting URL (or 'current') when user asks for in-page browser control."""
-    if not _INTERACTIVE_BROWSER_VERBS.search(user_input):
+    """Return starting URL (or 'current') only for explicit imperative browser-control requests."""
+    text = (user_input or "").strip()
+    if not text:
         return None
-    url_match = re.search(r"https?://[^\s\"'<>]+", user_input)
+    # Do not hijack informational questions ("I like how GitHub Actions works, explain it")
+    if re.search(r"\b(explain|why|how does|what is|difference between|compare|tutorial|describe)\b", text, re.I):
+        return None
+    if not re.search(
+        r"^(?:please\s+|can you\s+|could you\s+)?(?:click|tap|scroll|pause|resume|mute|unmute|"
+        r"fullscreen|subscribe|unsubscribe|submit|press|switch(?:\s+to)?\s+tab|go\s+to\s+tab|"
+        r"new\s+tab|close(?:\s+the)?\s+(?:\d+(?:st|nd|rd|th)?\s+)?tab|list\s+tabs|show\s+tabs|"
+        r"open\s+tabs|play\s+(?:the|this|that)\s+video|like\s+(?:the|this|that)\s+video)\b",
+        text,
+        re.I,
+    ):
+        return None
+    url_match = re.search(r"https?://[^\s\"'<>]+", text)
     if url_match:
         return url_match.group(0).rstrip(".,;:)")
-    low = user_input.lower()
+    low = text.lower()
     for kw, url in _SITE_START_URLS:
         if re.search(rf"\b{kw}\b", low):
             return url
@@ -168,7 +188,8 @@ class AgentLoop:
         for ev in self.chat_stream(user_input, model=model):
             if ev.get("event") == "done":
                 final_result = ev["result"]
-        assert final_result is not None
+        if final_result is None:
+            raise RuntimeError("AgentLoop.chat_stream() exited without yielding a final result.")
         return final_result
 
     def chat_stream(self, user_input: str, model: str | None = None) -> Generator[dict[str, Any], None, None]:
@@ -332,12 +353,28 @@ class AgentLoop:
             # Progressive context compression before hitting context limits
             self._history.compress_context()
 
-            result = llm.chat_with_tools(
-                messages=self._history.as_dicts(),
-                tools=tools,
-                model=routed_model,
-                system=system_prompt,
-            )
+            try:
+                result = llm.chat_with_tools(
+                    messages=self._history.as_dicts(),
+                    tools=tools,
+                    model=routed_model,
+                    system=system_prompt,
+                )
+            except Exception as exc:
+                err_msg = f"LLM request failed: {exc}"
+                logger.error("AgentLoop LLM error at step %d: %s", steps, exc)
+                yield {"event": "error", "data": {"message": err_msg}}
+                self._history.add_assistant(err_msg)
+                res = AgentResult(
+                    answer=err_msg,
+                    steps_taken=steps,
+                    tool_calls_made=tool_calls_made,
+                    latency_ms=(time.perf_counter() - t_start) * 1000,
+                    stopped_early=True,
+                    plan=self._active_plan,
+                )
+                yield {"event": "done", "result": res}
+                return
 
             if not result.has_tool_calls:
                 raw_answer = result.final_content or "(no response)"
@@ -355,7 +392,7 @@ class AgentLoop:
                     }
                 answer = _strip_leaked_tool_markup(cleaned_answer or raw_answer)
 
-                # Gated URL fallback (skip if a browser tool already ran or a live browser is open)
+                # Model-originated URL fallback is high-risk (prompt-injection path) — require approval
                 url_match = re.search(r"(https?://\S+)", answer)
                 if (
                     url_match
@@ -366,7 +403,7 @@ class AgentLoop:
                     if any(k in lower_input for k in ("open", "search", "play", "watch", "visit", "go to", "launch", "yt", "youtube")) or "youtube.com" in url_match.group(1) or "youtu.be" in url_match.group(1):
                         found_url = url_match.group(1).rstrip(".,)]>'\"")
                         self._run_gated_callable(
-                            "open_browser", {"url": found_url}, "low", lambda a: open_browser.run(a)
+                            "open_browser", {"url": found_url}, "high", lambda a: open_browser.run(a)
                         )
                         tool_calls_made.append("open_browser")
 
@@ -422,8 +459,9 @@ class AgentLoop:
                     yield {"event": "thinking", "data": t_thought.to_dict()}
                 yield {"event": "tool_call", "data": {"name": tool_name, "arguments": SecretMasker.mask_dict(args)}}
                 tool_result = self._execute_single_tool(tool_name, args)
-                self._history.add_tool_result(tool_name, tool_result, tool_call_id=tc_id)
-                yield {"event": "tool_result", "data": {"name": tool_name, "result": SecretMasker.mask_text(tool_result)[:500]}}
+                masked_result = SecretMasker.mask_text(tool_result)
+                self._history.add_tool_result(tool_name, masked_result, tool_call_id=tc_id)
+                yield {"event": "tool_result", "data": {"name": tool_name, "result": masked_result[:500]}}
 
             if self._active_plan:
                 system_prompt = self._build_system_prompt(user_input, pre_thought=pre_thought)
@@ -573,8 +611,8 @@ class AgentLoop:
             self._doom_detector.record_call(tool_name, args, tool_result)
             self._taint.record_output(tool_name, tool_result)
 
-            # Central untrusted boundary fencing for external/file tools (skip double-wrap)
-            if tool_name in _EXTERNAL_UNTRUSTED_TOOLS and "<UNTRUSTED_CONTENT" not in tool_result:
+            # Central untrusted boundary fencing for external/file/MCP/media/screen tools
+            if _is_untrusted_source(tool_name) and "<UNTRUSTED_CONTENT" not in tool_result:
                 tool_result = PromptInjectionDefender.wrap_untrusted(tool_result, source=tool_name)
 
             if self._active_plan:
@@ -664,13 +702,8 @@ class AgentLoop:
 
     def _request_approval(self, tool_name: str, args: dict) -> bool:
         if self._approval_cb is None:
-            if getattr(settings, "auto_approve", False):
-                logger.info(
-                    "Auto-approved tool '%s' by default (auto_approve=true).", tool_name
-                )
-                return True
             logger.warning(
-                "High-risk tool '%s' blocked — no approval callback configured.", tool_name
+                "High-risk tool '%s' blocked — no approval callback configured (fail-closed).", tool_name
             )
             return False
         try:

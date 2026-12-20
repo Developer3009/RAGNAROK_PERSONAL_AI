@@ -309,12 +309,33 @@ class MeshDiscovery:
 
 # ── Mesh Node (server + client) ───────────────────────────────────────────────
 
+_KNOWN_PUBLIC_DEFAULTS = frozenset({"ragnarok-valhalla-mesh", "", "changeme", "default"})
+
+
 def _default_mesh_secret() -> str:
     import os
+    import secrets as _secrets
+    from pathlib import Path
     env_sec = os.environ.get("RAGNAROK_MESH_SECRET", "").strip()
-    if env_sec:
+    if env_sec and env_sec not in _KNOWN_PUBLIC_DEFAULTS:
         return env_sec
-    return "ragnarok-valhalla-mesh"
+    try:
+        from ragnarok.config import settings
+        sec_file = settings.db_dir / ".mesh_secret"
+        if sec_file.exists():
+            stored = sec_file.read_text(encoding="utf-8").strip()
+            if stored and stored not in _KNOWN_PUBLIC_DEFAULTS:
+                return stored
+        sec_file.parent.mkdir(parents=True, exist_ok=True)
+        generated = _secrets.token_urlsafe(32)
+        sec_file.write_text(generated, encoding="utf-8")
+        try:
+            sec_file.chmod(0o600)
+        except OSError:
+            pass
+        return generated
+    except Exception:
+        return _secrets.token_urlsafe(32)
 
 
 class ValhallaMeshNode:
@@ -338,8 +359,10 @@ class ValhallaMeshNode:
         self._port = port
         self._capabilities = capabilities or self._detect_capabilities()
         secret = mesh_secret if mesh_secret is not None else _default_mesh_secret()
-        if secret == "ragnarok-valhalla-mesh":
-            logger.warning("Valhalla Mesh using default shared secret; set RAGNAROK_MESH_SECRET for LAN isolation.")
+        if secret in _KNOWN_PUBLIC_DEFAULTS:
+            raise ValueError(
+                "Refusing insecure public/empty mesh secret. Set RAGNAROK_MESH_SECRET or leave unset to auto-generate."
+            )
         self._transport = MeshTransport.from_passphrase(secret)
         self._local_executor = local_executor
         self._discovery = MeshDiscovery(self._node_id, port, self._capabilities)

@@ -54,15 +54,15 @@
     "semantic_hash": ""
   },
   "ragnarok/agent/loop.py": {
-    "mtime": 1797803878.599394,
-    "seen": 1797803915.5021608,
-    "ast_hash": "70a4ad0230ea31dbec7e6ce75c04578d",
+    "mtime": 1797808530.5349035,
+    "seen": 1797808758.2909203,
+    "ast_hash": "a0fe7313f6390344fb7be15dbbb34034",
     "semantic_hash": ""
   },
   "ragnarok/agent/mesh_swarm.py": {
-    "mtime": 1797798518.261065,
-    "seen": 1797798790.8008113,
-    "ast_hash": "bfcc7a3d2874514409e7b93efd396cc8",
+    "mtime": 1797808499.7185626,
+    "seen": 1797808758.2909214,
+    "ast_hash": "5bc37cf9cdd561102aa21b3d5ebe2934",
     "semantic_hash": ""
   },
   "ragnarok/agent/planning.py": {
@@ -108,9 +108,9 @@
     "semantic_hash": "b1b71cc6950241877aae22dcf4e483b3"
   },
   "ragnarok/config.py": {
-    "mtime": 1797802358.2809412,
-    "seen": 1797802452.1306798,
-    "ast_hash": "8080e3e0daba8ba863aabbb42426f2f2",
+    "mtime": 1797808677.9827495,
+    "seen": 1797808758.2909327,
+    "ast_hash": "5b249202f3d90a30dc1c7ec188593b64",
     "semantic_hash": ""
   },
   "ragnarok/desktop/__init__.py": {
@@ -270,9 +270,9 @@
     "semantic_hash": "b821a8486868f8817004fa8071c167b0"
   },
   "ragnarok/safety/csrf_guard.py": {
-    "mtime": 1797798350.71964,
-    "seen": 1797798790.8008566,
-    "ast_hash": "c6c4f737e80d9a7a99f05fc9f870f590",
+    "mtime": 1797808530.505904,
+    "seen": 1797808758.2909746,
+    "ast_hash": "16d7a317d0d282f880450c8d6f22abd0",
     "semantic_hash": ""
   },
   "ragnarok/safety/encryption.py": {
@@ -360,9 +360,9 @@
     "semantic_hash": ""
   },
   "ragnarok/skills/code_interpreter.py": {
-    "mtime": 1797798846.5840592,
-    "seen": 1797798935.4165862,
-    "ast_hash": "b56908607d048354cd1c7b1890a58b89",
+    "mtime": 1797808475.480081,
+    "seen": 1797808758.2909977,
+    "ast_hash": "8379b77add4e6022e8ca1c2a6bd49a0a",
     "semantic_hash": ""
   },
   "ragnarok/skills/council_plan.py": {
@@ -402,9 +402,9 @@
     "semantic_hash": "f143f5b11a62c84416f97811ebbb66f5"
   },
   "ragnarok/skills/mcp_hub.py": {
-    "mtime": 1797798681.5225813,
-    "seen": 1797798790.8008852,
-    "ast_hash": "d0f33274d835054da85a2d13416ea464",
+    "mtime": 1797808530.4689047,
+    "seen": 1797808758.2910058,
+    "ast_hash": "76518c65573631481b939e0f94d5eb79",
     "semantic_hash": ""
   },
   "ragnarok/skills/open_browser.py": {
@@ -702,10 +702,10 @@
     "semantic_hash": "9e22bc28bc9c523da8780cacafdb9d51"
   },
   "tests/test_skill_open_browser.py": {
-    "mtime": 1797512565.063189,
-    "seen": 1797535092.2453823,
-    "ast_hash": "8874c663998f9315944f5f07640a1abf",
-    "semantic_hash": "8874c663998f9315944f5f07640a1abf"
+    "mtime": 1797808710.501054,
+    "seen": 1797808758.2910855,
+    "ast_hash": "ae7aa32d680ed41ba120a174125cdd6a",
+    "semantic_hash": ""
   },
   "tests/test_skills.py": {
     "mtime": 1797512565.063189,
@@ -1026,9 +1026,9 @@
     "semantic_hash": ""
   },
   "tests/test_openultron_upgrades.py": {
-    "mtime": 1797804026.0702384,
-    "seen": 1797804042.3782833,
-    "ast_hash": "247abcb6297400997c4d9b90e74f9a31",
+    "mtime": 1797808579.033866,
+    "seen": 1797808758.2910767,
+    "ast_hash": "878f8de12a45f46da473bebb1d617a10",
     "semantic_hash": ""
   },
   "OPENULTRON_VS_RAGNAROK.md": {

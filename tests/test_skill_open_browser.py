@@ -61,7 +61,7 @@ def test_open_browser_execution_3x_runs(run_idx, args, expected_url_part):
 def test_agent_voice_command_execution_end_to_end_3x(run_idx, prompt, expected_search):
     """Test AgentLoop end-to-end 3x with different voice queries."""
     with patch("webbrowser.open") as mock_open:
-        agent = AgentLoop()
+        agent = AgentLoop(approval_cb=lambda *_: True)
         res = agent.chat(prompt)
         assert res.steps_taken == 1
         assert "open_browser" in res.tool_calls_made
@@ -125,7 +125,7 @@ def test_yt_aliases_and_url_fallback_opens_browser_3x(run_num, prompt, expected_
     Validates that 'yt' commands and YouTube search voice commands ALWAYS open YouTube in the browser.
     """
     with patch("webbrowser.open") as mock_open:
-        agent = AgentLoop()
+        agent = AgentLoop(approval_cb=lambda *_: True)
         res = agent.chat(prompt)
         assert res.steps_taken >= 1
         assert "open_browser" in res.tool_calls_made
@@ -146,7 +146,7 @@ def test_agent_auto_opens_browser_when_llm_gives_url():
 
     with patch("ragnarok.llm.chat_with_tools", return_value=fake_llm_result), \
          patch("webbrowser.open") as mock_open:
-        agent = AgentLoop()
+        agent = AgentLoop(approval_cb=lambda *_: True)
         res = agent.chat("can you find me that video?")
         assert "open_browser" in res.tool_calls_made
         mock_open.assert_called_once_with("https://www.youtube.com/watch?v=dQw4w9WgXcQ", new=2)
@@ -163,7 +163,7 @@ def test_agent_auto_opens_browser_when_llm_gives_url():
 def test_google_search_flow_end_to_end_3x(run_num, prompt, expected_url_part):
     """Test Google search commands 3x with different input queries."""
     with patch("webbrowser.open") as mock_open:
-        agent = AgentLoop()
+        agent = AgentLoop(approval_cb=lambda *_: True)
         res = agent.chat(prompt)
         assert "open_browser" in res.tool_calls_made
         mock_open.assert_called_once()
@@ -181,7 +181,7 @@ def test_google_search_flow_end_to_end_3x(run_num, prompt, expected_url_part):
 def test_gmail_and_gamil_flow_end_to_end_3x(run_num, prompt, expected_url_part):
     """Test Gmail & Gamil opening and search queries 3x."""
     with patch("webbrowser.open") as mock_open:
-        agent = AgentLoop()
+        agent = AgentLoop(approval_cb=lambda *_: True)
         res = agent.chat(prompt)
         assert "open_browser" in res.tool_calls_made
         mock_open.assert_called_once()
@@ -199,7 +199,7 @@ def test_gmail_and_gamil_flow_end_to_end_3x(run_num, prompt, expected_url_part):
 def test_maps_flow_end_to_end_3x(run_num, prompt, expected_url_part):
     """Test Google Maps navigation and location search 3x."""
     with patch("webbrowser.open") as mock_open:
-        agent = AgentLoop()
+        agent = AgentLoop(approval_cb=lambda *_: True)
         res = agent.chat(prompt)
         assert "open_browser" in res.tool_calls_made
         mock_open.assert_called_once()
@@ -217,7 +217,7 @@ def test_maps_flow_end_to_end_3x(run_num, prompt, expected_url_part):
 def test_extended_apps_flow_end_to_end_3x(run_num, prompt, expected_url_part):
     """Test GitHub, Wikipedia, and Spotify searches 3x."""
     with patch("webbrowser.open") as mock_open:
-        agent = AgentLoop()
+        agent = AgentLoop(approval_cb=lambda *_: True)
         res = agent.chat(prompt)
         assert "open_browser" in res.tool_calls_made
         mock_open.assert_called_once()
@@ -235,7 +235,7 @@ def test_extended_apps_flow_end_to_end_3x(run_num, prompt, expected_url_part):
 def test_desktop_applications_launch_3x(run_num, prompt, expected_app):
     """Test local desktop application launcher 3x with different apps."""
     with patch("subprocess.Popen") as mock_popen:
-        agent = AgentLoop()
+        agent = AgentLoop(approval_cb=lambda *_: True)
         res = agent.chat(prompt)
         assert "open_browser" in res.tool_calls_made
         assert "application on your desktop" in res.answer.lower()
