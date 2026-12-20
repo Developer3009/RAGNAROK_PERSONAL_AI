@@ -780,15 +780,15 @@
     "semantic_hash": ""
   },
   "index.html": {
-    "mtime": 1797803903.278985,
-    "seen": 1797803915.5023706,
-    "ast_hash": "73aed0c346be0e3a8907517365b53565",
+    "mtime": 1797806119.8558428,
+    "seen": 1797806127.7481108,
+    "ast_hash": "7db69bcfb628d45a873ad040c1dc45d3",
     "semantic_hash": ""
   },
   "ragnarok/ui/static/index.html": {
-    "mtime": 1797803895.752027,
-    "seen": 1797803915.5023718,
-    "ast_hash": "73aed0c346be0e3a8907517365b53565",
+    "mtime": 1797806108.4416945,
+    "seen": 1797806127.7481124,
+    "ast_hash": "7db69bcfb628d45a873ad040c1dc45d3",
     "semantic_hash": ""
   },
   "requirements.txt": {
@@ -1095,6 +1095,90 @@
     "mtime": 1797804019.44038,
     "seen": 1797804042.3782578,
     "ast_hash": "a6d22b84577199b8cf0ecb4321995766",
+    "semantic_hash": ""
+  },
+  "RAGNAROK_COMPLETE_ARCHITECTURE.md": {
+    "mtime": 1797804424.1747122,
+    "seen": 1797806127.7480998,
+    "ast_hash": "f3adc364dae66f743b3dbb08be2b317a",
+    "semantic_hash": ""
+  },
+  "RAGNAROK_COMPLETE_ARCHITECTURE.pdf": {
+    "mtime": 1797804573.1785166,
+    "seen": 1797806127.748115,
+    "ast_hash": "7db8e87d315c548dd6e8e67ce8c501c2",
+    "semantic_hash": ""
+  },
+  "docs/architecture_pages/page_01_cover.pdf": {
+    "mtime": 1797804824.1901336,
+    "seen": 1797806127.748116,
+    "ast_hash": "e3d8a50036eea9ffa057d697365b9049",
+    "semantic_hash": ""
+  },
+  "docs/architecture_pages/page_02_executive_summary_and_architecture.pdf": {
+    "mtime": 1797804824.2781317,
+    "seen": 1797806127.748117,
+    "ast_hash": "0e0cdc1b5497ba66a6105ef9133a7251",
+    "semantic_hash": ""
+  },
+  "docs/architecture_pages/page_03_workflows_and_pipelines.pdf": {
+    "mtime": 1797804824.3491302,
+    "seen": 1797806127.748118,
+    "ast_hash": "0797f61e80768e0aad87490bea10b658",
+    "semantic_hash": ""
+  },
+  "docs/architecture_pages/page_04_er_diagram_and_databases.pdf": {
+    "mtime": 1797804824.4401283,
+    "seen": 1797806127.748119,
+    "ast_hash": "0165a3bab8f3f8f3aee55727888ba017",
+    "semantic_hash": ""
+  },
+  "docs/architecture_pages/page_05_llm_models_and_agent_subsystems.pdf": {
+    "mtime": 1797804824.5171266,
+    "seen": 1797806127.7481198,
+    "ast_hash": "b38c668dc81e06fb8590359fc62530f6",
+    "semantic_hash": ""
+  },
+  "docs/architecture_pages/page_06_skills_catalog.pdf": {
+    "mtime": 1797804824.595125,
+    "seen": 1797806127.7481208,
+    "ast_hash": "10028db9c21123cc9c0081b50d687e35",
+    "semantic_hash": ""
+  },
+  "docs/architecture_pages/page_07_api_routes_part1.pdf": {
+    "mtime": 1797804824.6121244,
+    "seen": 1797806127.7481217,
+    "ast_hash": "59c7ec1a136f2252ffbf3b19bd4fc09b",
+    "semantic_hash": ""
+  },
+  "docs/architecture_pages/page_08_api_routes_part2.pdf": {
+    "mtime": 1797804824.683123,
+    "seen": 1797806127.748123,
+    "ast_hash": "655955ed83d0cb62bbec897aeae98a96",
+    "semantic_hash": ""
+  },
+  "docs/architecture_pages/page_09_api_routes_part3.pdf": {
+    "mtime": 1797804824.7531216,
+    "seen": 1797806127.7481236,
+    "ast_hash": "0edd36c2a06a1569dac2cb35b3d89f8a",
+    "semantic_hash": ""
+  },
+  "docs/architecture_pages/page_10_mcp_security_and_desktop.pdf": {
+    "mtime": 1797804824.8081203,
+    "seen": 1797806127.7481246,
+    "ast_hash": "6527066914701d8ab54dc43bd7c0a384",
+    "semantic_hash": ""
+  },
+  "docs/architecture_pages/page_11_env_vars_and_commands.pdf": {
+    "mtime": 1797804824.8881187,
+    "seen": 1797806127.7481256,
+    "ast_hash": "36d3dee49de4b544d23a31eb2c9c809a",
+    "semantic_hash": ""
+  },
+  "docs/architecture_pages/page_12_notes_and_overflow.pdf": {
+    "mtime": 1797804824.9351177,
+    "seen": 1797806127.7481265,
+    "ast_hash": "b4363fc7ead9063cac3198bd9eed6970",
     "semantic_hash": ""
   },
   "package-lock.json": {
