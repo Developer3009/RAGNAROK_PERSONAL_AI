@@ -184,7 +184,13 @@ class AgentLoop:
                 from ragnarok.vision.screen_analyzer import analyze_screen_and_suggest_actions
                 from ragnarok.skills import capture_screen, web_agent
 
-                frame_bytes = get_latest_screen_frame()
+                frame_info = get_latest_screen_frame()
+                if isinstance(frame_info, dict):
+                    ts = float(frame_info.get("timestamp") or 0.0)
+                    raw_bytes = frame_info.get("image_bytes")
+                    frame_bytes = raw_bytes if (isinstance(raw_bytes, (bytes, bytearray)) and (time.time() - ts < 60.0)) else None
+                else:
+                    frame_bytes = frame_info if isinstance(frame_info, (bytes, bytearray)) else None
                 if not frame_bytes:
                     frame_bytes = capture_screen._capture_screenshot(1)
 

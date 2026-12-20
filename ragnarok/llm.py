@@ -383,9 +383,9 @@ def _retry(fn, *, attempts: int, delay: float):
                 raise
             if i < attempts - 1:
                 wait = delay * (2 ** i)
-                logger.warning("Ollama call failed (%s); retry %d in %.1fs", exc, i + 1, wait)
+                logger.warning("LLM call failed (%s); retry %d in %.1fs", exc, i + 1, wait)
                 time.sleep(wait)
-    raise RuntimeError(f"Ollama unreachable after {attempts} attempts") from last_err
+    raise RuntimeError(f"LLM provider unavailable after {attempts} attempts ({last_err})") from last_err
 
 
 # ── Public API ────────────────────────────────────────────────────────────────
@@ -545,6 +545,8 @@ def audio_chat(
 
 
 _EMBED_CACHE: dict[tuple[str, str], list[float]] = {}
+_EMBED_CIRCUIT_UNTIL: float = 0.0
+_EMBED_CIRCUIT_COOLDOWN_SEC: float = 120.0
 
 def embed(text: str, model: str | None = None, provider: str | None = None) -> list[float]:
     """
@@ -558,11 +560,14 @@ def embed(text: str, model: str | None = None, provider: str | None = None) -> l
     Returns:
         List[float] embedding vector.
     """
+    global _EMBED_CIRCUIT_UNTIL
     _model = model or settings.model_embed
     active_prov = _active_provider(provider)
     cache_key = (f"{active_prov}:{_model}", text)
     if cache_key in _EMBED_CACHE:
         return _EMBED_CACHE[cache_key]
+    if time.time() < _EMBED_CIRCUIT_UNTIL:
+        raise RuntimeError("Embedding endpoint temporarily degraded; skipping to fast FTS5 fallback")
 
     t0 = time.perf_counter()
 
@@ -576,10 +581,14 @@ def embed(text: str, model: str | None = None, provider: str | None = None) -> l
             oa_payload["input_type"] = "query"
         def _oa_call():
             with _make_openai_client(base_url, api_key) as client:
-                r = client.post("/embeddings", json=oa_payload)
+                r = client.post("/embeddings", json=oa_payload, timeout=8.0)
                 r.raise_for_status()
                 return r.json()
-        data = _retry(_oa_call, attempts=settings.ollama_retries, delay=settings.ollama_retry_delay)
+        try:
+            data = _retry(_oa_call, attempts=2, delay=0.5)
+        except Exception:
+            _EMBED_CIRCUIT_UNTIL = time.time() + _EMBED_CIRCUIT_COOLDOWN_SEC
+            raise
         vector = data["data"][0]["embedding"]
         _EMBED_CACHE[cache_key] = vector
         return vector
@@ -960,17 +969,21 @@ def is_ollama_alive() -> bool:
 
 
 def vision_chat(
-    image_bytes: bytes,
+    image_bytes: bytes | dict[str, Any],
     prompt: str,
     model: str | None = None,
     temperature: float = 0.2,
 ) -> tuple[str, str]:
     """Send an image + prompt to the active OpenAI-compatible vision model (e.g. NVIDIA NIM)."""
     import base64
+    if isinstance(image_bytes, dict):
+        image_bytes = image_bytes.get("image_bytes") or b""
+    if not isinstance(image_bytes, (bytes, bytearray)) or not image_bytes:
+        raise ValueError("No valid screen image bytes available for vision analysis.")
     base_url = _RUNTIME_LLM_CONFIG["openai_base_url"] or settings.openai_base_url
     api_key = _RUNTIME_LLM_CONFIG["openai_api_key"] or settings.openai_api_key
     chosen = model or select_model_for_task(prompt, task_type="vision")
-    b64_img = base64.b64encode(image_bytes).decode("ascii")
+    b64_img = base64.b64encode(bytes(image_bytes)).decode("ascii")
     payload = {
         "model": chosen,
         "messages": [

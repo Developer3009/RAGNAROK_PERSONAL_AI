@@ -89,8 +89,8 @@ def analyze_screen_frame(
                 "status": "success",
             }
         except Exception as exc:
-            # Fallback to fast NIM vision model if primary vision model fails
-            fallback_vlm = llm.NVIDIA_TASK_MODELS.get("vision_fast", "google/gemma-3-12b-it")
+            # Fallback to alternate NIM vision model if primary vision model fails
+            fallback_vlm = "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning"
             if chosen_model != fallback_vlm:
                 try:
                     answer, used_model = llm.vision_chat(image_bytes, prompt, model=fallback_vlm)
@@ -104,6 +104,35 @@ def analyze_screen_frame(
                     }
                 except Exception:
                     pass
+            # Final automatic fallback: local Ollama small vision model (e.g. moondream)
+            try:
+                import httpx
+                from ragnarok.config import settings
+                b64_img = base64.b64encode(image_bytes).decode("ascii")
+                with httpx.Client(timeout=45.0) as client:
+                    r = client.post(
+                        f"{settings.ollama_url.rstrip('/')}/api/generate",
+                        json={
+                            "model": "moondream",
+                            "prompt": prompt,
+                            "images": [b64_img],
+                            "stream": False,
+                        },
+                    )
+                    if r.status_code == 200:
+                        ans = (r.json().get("response") or "").strip()
+                        if ans:
+                            latency_ms = (time.perf_counter() - t0) * 1000.0
+                            return {
+                                "answer": ans,
+                                "model": "moondream (local Ollama fallback)",
+                                "latency_ms": round(latency_ms, 1),
+                                "metadata": meta,
+                                "status": "success",
+                            }
+            except Exception as local_exc:
+                logger.debug("Local Ollama moondream fallback unavailable: %s", local_exc)
+
             latency_ms = (time.perf_counter() - t0) * 1000.0
             return {
                 "answer": f"Vision analysis error: {exc}",
