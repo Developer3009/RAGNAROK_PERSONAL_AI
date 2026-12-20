@@ -1,34 +1,34 @@
 # Graph Report - RAGNAROK_PERSONAL_AI  (2026-12-21)
 
 ## Corpus Check
-- 147 files · ~703,774 words
+- 176 files · ~733,353 words
 - Verdict: corpus is large enough that graph structure adds value.
 - Unclassified: 12 file(s) not represented in the graph (top: (none) 8, .bat 2, .toml 1)
 
 ## Summary
-- 6491 nodes · 13277 edges · 224 communities (135 shown, 89 thin omitted)
-- Extraction: 88% EXTRACTED · 12% INFERRED · 0% AMBIGUOUS · INFERRED: 1583 edges (avg confidence: 0.87)
+- 7001 nodes · 14749 edges · 248 communities (144 shown, 104 thin omitted)
+- Extraction: 87% EXTRACTED · 13% INFERRED · 0% AMBIGUOUS · INFERRED: 1847 edges (avg confidence: 0.87)
 - Token cost: 0 input · 0 output
 
 ## Graph Freshness
-- Built from commit: `1affa334`
+- Built from commit: `3a538ead`
 - Run `git rev-parse HEAD` and compare to check if the graph is stale.
 - Run `graphify update .` after code changes (no API cost).
 
 ## Community Hubs (Navigation)
-- Any
+- app.py
 - Three.js WebGL Bundle (1)
-- chat
+- 7. AI Agent Subsystems (Minute Breakdown)
 - Three.js WebGL Bundle (3)
 - vt
 - Lt
-- Three.js WebGL Bundle (6)
+- vt
 - post
 - .setAttribute
-- constructor
-- verify_phases.py
+- Ce
+- check_ssrf
 - Three.js WebGL Bundle (11)
-- NeonStore
+- MemoryDB
 - Three.js WebGL Bundle (13)
 - ValhallaMeshNode
 - Playbook Experience Replay
@@ -36,192 +36,219 @@
 - Lt
 - ol
 - Ambient Desktop Context Stream
-- time
-- ct
-- en
+- test_openultron_upgrades.py
+- bt
+- test_innovations.py
 - ol
-- Portable Config & Onboarding
+- Settings
 - Legacy Frontend Client Logic
-- Autonomous Playwright Web Agent
-- stock_market.py
+- BrowserSession
+- yt
 - Three.js WebGL Bundle (28)
 - Three.js WebGL Bundle (29)
-- TestKnowledgeGraph
+- KnowledgeGraph
 - AgendaDB
-- execute_code
-- test_agenda_e2e_3runs.py
-- test_skills_extended.py
+- ChannelBridge
+- SecretStore
+- engine.py
 - Hierarchical Council Governance
 - AgentLoop
 - gui_action.py
-- SecretStore
-- chat_with_tools
-- get_agenda_db
-- Cron Trigger Scheduler
+- 11. Security & Defense-in-Depth Architecture (All 18 Modules)
+- embed
+- constructor
+- TriggerScheduler
 - Communities (217 total, 91 thin omitted)
-- ChannelBridge
+- Jt
 - Three.js WebGL Bundle (44)
 - Ce
 - Three.js WebGL Bundle (46)
 - Conversation History & Browser
 - .analyze
-- Jt
+- kl
 - Pt
-- Xe
-- benchmarks.py
-- ai
+- Ne
+- test_skills_extended.py
+- Kn
 - Three.js WebGL Bundle (54)
-- _LiveBrowserRunner
-- test_major_upgrades.py
+- WakeWordDaemon
+- os
 - Three.js WebGL Bundle (57)
 - Three.js WebGL Bundle (58)
 - InputValidator
-- Tt
+- Kn
 - Watchdog Module (61)
 - Index Module (62)
-- Kn
+- ai
 - Permissions Module (64)
 - Rag Module (65)
 - Test Phase6 Triggers Module (66)
-- Three.js WebGL Bundle (67)
+- jc
 - Plan
 - Three.js WebGL Bundle (69)
-- i
+- ._execute_single_tool
 - Three.js WebGL Bundle (71)
 - Three.js WebGL Bundle (72)
 - Audit Module (73)
 - HardwareBoundVault
-- Kn
+- LatencyBenchmark
 - test_e2e_user_flows_3x.py
-- parseObject
-- Self Correction Module (78)
+- PilotAbortGuard
+- TraceStore
 - Token Rotation Module (79)
-- .parse
-- MemoryDB
+- EncryptedMemoryDB
+- RateLimiter
 - Three.js WebGL Bundle (82)
 - Three.js WebGL Bundle (83)
-- gt
-- .start
+- ScheduledTrigger
+- Ne
 - Three.js WebGL Bundle (86)
-- Three.js WebGL Bundle (87)
+- sandbox.py
 - Three.js WebGL Bundle (88)
 - parseObject
 - kl
-- us
+- RAGNAROK PERSONAL AI — Complete System Architecture, ER Diagram, Workflows & Minute Technical Reference
 - Index Module (92)
-- Al
-- se
-- eh
-- test_e2e_3runs.py
-- HMAC Audit Log Integrity
-- update_calendar_event
-- zl
-- _fake_embed
-- RateLimiter
-- run
+- main
+- _mock_response
+- re
 - test_innovations.py
+- HMAC Audit Log Integrity
+- get_agenda_db
+- SileroVAD
+- _fake_embed
+- DoomLoopDetector
+- ReasoningHarness
+- MerkleAuditLog
 - 3D UI Core Verification Tests
 - yo
-- se
+- SkillRegistry
 - Three.js WebGL Bundle (107)
 - Three.js WebGL Bundle (108)
-- xs
-- test_llm.py
-- gt
+- EchoFilter
+- DesktopCompanion
+- voice_id.py
 - nl
-- Ne
-- Three.js WebGL Bundle (114)
-- Three.js WebGL Bundle (115)
+- .test_ollama_kv_keep_alive_until_shutdown
+- nl
+- MCPStreamableHTTPClient
 - Docker Compose Deployment Stack
-- Rl
-- rh
+- BriefingReport
 - zl
+- pathlib
 - is_local_router_available
-- AmbientContextDaemon
-- TestSkillRegistry
+- benchmarks.py
+- MCPHub
 - yo
 - Architecture Docs & Pillars
-- SkillRegistry
-- WorkingMemoryManager
+- email_client.py
+- .get
 - ml
 - Three.js WebGL Bundle (128)
 - Three.js WebGL Bundle (129)
-- ErrorSentinel
-- add_memory
-- Three.js WebGL Bundle (132)
-- Jt
-- Any
-- Ce
+- ErrorAlert
+- phone_link.py
+- ps
+- NeonStore
+- GitIntelligence
+- ResourceGuard
 - nc
 - ml
-- Graph Report - RAGNAROK_PERSONAL_AI  (2026-12-18)
-- Scheduled Trigger Timing Rules
-- MeshTransport
-- re
-- main
-- .diagnose
-- yt
-- execute
-- bt
-- package.json
-- get_time.py
-- flush_sentence
-- System Requirements & Pillars
-- Ragnarok Architecture Specs
-- .get
-- search_files.py
-- .constructor
-- MeshDiscovery
+- HardwareFingerprint
+- ec
+- MCPStdioClient
 - Al
 - parametrize
+- test_live_chat
+- AmbientContextDaemon
+- Al
+- chat
+- yt
+- package.json
+- .start
+- RagnarokDesktopApp
+- System Requirements & Pillars
+- Ragnarok Architecture Specs
+- screen_act_api
+- council.py
+- unittest_mock
+- Any
+- zl
+- tauri.conf.json
 - ds
-- get_council
-- setup_logging
+- SystemPromptBuilder
+- Any
+- s
 - Three.js WebGL Bundle (163)
 - Roadmap
-- TestConfigAndOnboarding
-- Project State
-- WindowsDPAPI
-- bc
-- ChatToolResult
-- TestAuthSecurity
-- configure_provider
-- Three.js WebGL Bundle (173)
+- rh
+- get_provider_status
+- _LiveBrowserRunner
+- MemoryStore
+- ErrorSentinel
+- run
+- test_phase7_ui.py
+- ScreenDiffDetector
+- CalendarEvent
 - Problem Statement Module (174)
-- Rl
+- ChatToolResult
 - App Module (176)
-- ExecutionTraceStore
-- TestMultiProviderLLM
+- _FakeChatResult
+- Rl
 - Test Major Upgrades Module (179)
-- fe
-- index_page
-- export_memories_json
-- parametrize
+- EmailScheduler
+- .test_wake_daemon_and_floating_overlay_pill
+- ShadowWorker
+- us
+- stream_screen_frame
+- mi
 - Problem Statement Module (186)
-- TestMemoryManager
-- test_client
+- _decode_embedding
+- Graph Report - RAGNAROK_PERSONAL_AI  (2026-12-18)
 - Gemini Module (189)
 - Problem Statement Module (190)
 - Knowledge Graph Module (192)
-- s
-- constructor
-- SkillRegistry
-- IPRateLimiter
+- .close
+- ys
+- bc
+- _is_safe_url
+- ._load_or_create_fernet
+- test_e2e_user_flows_3x.py
+- .diagnose
 - Run Module (201)
 - Problem Statement Module (202)
 - Ragnarok Logo Module (203)
 - App Module (205)
 - Ragnarok Logo Orig Module (206)
-- app.py
-- parse_email_schedule
+- httpx
+- ArchitectAgent
+- test_agenda_e2e_3runs.py
+- TestMCPHub
+- Rl
+- 3. End-to-End Workflows & Sequence Diagrams
 - _extract_a11y_tree
-- stream_screen_frame
-- Wn
-- rc
-- Uo
-- mi
-- Zc
+- .db_dir
+- WorkingMemoryManager
+- s
+- parametrize
+- check_ip_rate_limit
+- constructor
+- parametrize
+- .test_openai_compatible_chat_and_pii_masking
+- jo
+- Executive Summary
+- _JsonFormatter
+- .remember
+- send_command_to_server
+- _encode_embedding
+- TokenSlot
+- qo
+- qo
+- _get_db_path
+- export_memories_json
 - _load_dotenv
+- install_desktop_app.sh
+- ragnarok-desktop
 
 ## God Nodes (most connected - your core abstractions)
 1. `Lt` - 135 edges
@@ -229,244 +256,228 @@
 3. `Communities (217 total, 100 thin omitted)` - 118 edges
 4. `vt` - 90 edges
 5. `vt` - 90 edges
-6. `AgentLoop` - 65 edges
-7. `tn` - 65 edges
+6. `9. Complete FastAPI Surface (All 77 HTTP & WebSocket Routes)` - 75 edges
+7. `AgentLoop` - 73 edges
 8. `tn` - 65 edges
-9. `St` - 60 edges
-10. `St` - 60 edges
+9. `tn` - 65 edges
+10. `MemoryDB` - 60 edges
 
 ## Surprising Connections (you probably didn't know these)
 - `God Nodes (most connected - your core abstractions)` --references--> `AgentLoop`  [INFERRED]
   .planning/graphs/GRAPH_REPORT.md → ragnarok/agent/loop.py
-- `Active Provider Configuration` --references--> `get_provider_status()`  [INFERRED]
-  .planning/STATE.md → ragnarok/llm.py
+- `1. Executive Summary & Core Principles` --references--> `TokenRotator`  [INFERRED]
+  RAGNAROK_COMPLETE_ARCHITECTURE.md → ragnarok/safety/token_rotation.py
 - `Suggested Questions` --references--> `AgentResult`  [INFERRED]
   .planning/graphs/GRAPH_REPORT.md → ragnarok/agent/loop.py
-- `Surprising Connections (you probably didn't know these)` --references--> `AgentLoop`  [INFERRED]
-  .planning/graphs/GRAPH_REPORT.md → ragnarok/agent/loop.py
-- `Surprising Connections (you probably didn't know these)` --references--> `ChatToolResult`  [INFERRED]
-  .planning/graphs/GRAPH_REPORT.md → ragnarok/llm.py
+- `7. AI Agent Subsystems (Minute Breakdown)` --references--> `AgentResult`  [INFERRED]
+  RAGNAROK_COMPLETE_ARCHITECTURE.md → ragnarok/agent/loop.py
+- `Executive Summary` --references--> `AgentLoop`  [INFERRED]
+  OPENULTRON_VS_RAGNAROK.md → ragnarok/agent/loop.py
 
 ## Import Cycles
 - None detected.
 
-## Communities (224 total, 89 thin omitted)
+## Communities (248 total, 104 thin omitted)
 
-### Community 0 - "Any"
-Cohesion: 0.08
-Nodes (23): get_provider_status(), channels_status(), get_approvals(), get_chat_history(), get_eval_summary(), get_execution_logs(), get_kg_snapshot(), get_screen_status() (+15 more)
+### Community 0 - "app.py"
+Cohesion: 0.07
+Nodes (39): 9. Complete FastAPI Surface (All 77 HTTP & WebSocket Routes), channels_status(), clear_chat_history(), delete_automation(), delete_memory(), delete_rag_document(), delete_session_detail(), delete_todo() (+31 more)
 
 ### Community 1 - "Three.js WebGL Bundle (1)"
 Cohesion: 0.02
-Nodes (107): _allocateTargets(), ao(), _applyPMREM(), as(), Ba, bi(), bind(), bindSkeletons() (+99 more)
+Nodes (104): _allocateTargets(), ao(), _applyPMREM(), as(), Ba, bi(), bindSkeletons(), _blur() (+96 more)
 
-### Community 2 - "chat"
-Cohesion: 0.10
-Nodes (11): active_model(), _active_provider(), chat(), list_models(), ModelRouter, select_model_for_task(), stream_chat(), run() (+3 more)
+### Community 2 - "7. AI Agent Subsystems (Minute Breakdown)"
+Cohesion: 0.09
+Nodes (12): AgentResult, AuditResult, ExecutorAgent, SecurityAuditorAgent, SwarmOrchestrator, SwarmResult, test_flow3_chat_run1_simple_query(), test_flow3_chat_run2_tool_invoking_query() (+4 more)
 
 ### Community 3 - "Three.js WebGL Bundle (3)"
 Cohesion: 0.02
-Nodes (69): _allocateTargets(), Ao, _applyPMREM(), as(), bindSkeletons(), _blur(), br(), $c() (+61 more)
+Nodes (124): _allocateTargets(), ao(), _applyPMREM(), as(), Ba, bi(), bind(), bindSkeletons() (+116 more)
 
 ### Community 4 - "vt"
 Cohesion: 0.03
-Nodes (10): bl, dc, eh, Fo, No, Oo, Rs, Vs (+2 more)
+Nodes (8): bl, dc, eh, Fo, Ll, No, Oo, vt
 
 ### Community 5 - "Lt"
 Cohesion: 0.03
-Nodes (8): hs, jn(), Lo, Lt, rh, update(), w(), wh()
+Nodes (8): Ea(), hs, jn(), Lt, rh, update(), w(), wh()
 
-### Community 6 - "Three.js WebGL Bundle (6)"
-Cohesion: 0.03
-Nodes (6): bl, v(), dc, Ll, Vs, vt
+### Community 6 - "vt"
+Cohesion: 0.02
+Nodes (10): bl, v(), dc, eh, Fo, Ll, Oo, Rs (+2 more)
 
 ### Community 7 - "post"
-Cohesion: 0.06
-Nodes (28): ApprovalActionRequest, AutomationCreateRequest, AutomationNLRequest, ClipboardAskRequest, create_automation(), create_session(), media_summarize_api(), MediaSummarizeRequest (+20 more)
+Cohesion: 0.05
+Nodes (40): get_kg(), ApprovalActionRequest, AutomationCreateRequest, AutomationNLRequest, _broadcast_new_token(), CalendarEventUpdate, ClipboardAskRequest, create_automation() (+32 more)
 
 ### Community 8 - ".setAttribute"
-Cohesion: 0.05
-Nodes (22): Ao, bo, ca, clone(), Co, Da, v(), fh (+14 more)
+Cohesion: 0.03
+Nodes (29): Ao, bo, ci, clone(), Co, Da, v(), en (+21 more)
 
-### Community 9 - "constructor"
-Cohesion: 0.06
-Nodes (18): Ah, ca, Co, constructor(), d(), u(), fa, fh (+10 more)
+### Community 9 - "Ce"
+Cohesion: 0.02
+Nodes (11): Ce, Da, ge, hh, ia, qn, $s, se (+3 more)
 
-### Community 10 - "verify_phases.py"
-Cohesion: 0.04
-Nodes (25): ApprovalDecision, ApprovalManager, _worker(), ApprovalRequest, ApprovalStatus, AuditEvent, PermissionLevel, RateRule (+17 more)
+### Community 10 - "check_ssrf"
+Cohesion: 0.09
+Nodes (11): check_ssrf(), _is_blocked_ip(), _parse_literal_or_disguised_ip(), safe_stream_get(), SSRFBlockedError, execute(), run(), TestSecurityUpgrades (+3 more)
 
 ### Community 11 - "Three.js WebGL Bundle (11)"
 Cohesion: 0.03
-Nodes (15): _a, Do, dt(), $e(), fl, gl, Ho, Ke() (+7 more)
+Nodes (16): _a, bo, Do, dt(), $e(), fl, gl, Ho (+8 more)
 
-### Community 12 - "NeonStore"
-Cohesion: 0.08
-Nodes (14): _run(), _env(), get_neon_store(), get_pinecone_store(), get_redis_cache(), get_storage_status(), NeonStore, PineconeStore (+6 more)
+### Community 12 - "MemoryDB"
+Cohesion: 0.14
+Nodes (4): MemoryDB, run(), TestHybridRAG, TestMemoryDB
 
 ### Community 13 - "Three.js WebGL Bundle (13)"
 Cohesion: 0.04
-Nodes (13): _a, Do, dt(), $e(), fl, gl, Ho, Ke() (+5 more)
+Nodes (14): _a, Do, dt(), $e(), fl, gl, Ho, Ke() (+6 more)
 
 ### Community 14 - "ValhallaMeshNode"
-Cohesion: 0.07
-Nodes (7): get_mesh_node(), MeshPeer, MeshTaskRequest, MeshTaskResult, ValhallaMeshNode, test_e2e_flow_mesh_swarm(), TestMeshSwarm
+Cohesion: 0.05
+Nodes (10): _default_mesh_secret(), get_mesh_node(), MeshDiscovery, MeshPeer, MeshTaskRequest, MeshTaskResult, MeshTransport, ValhallaMeshNode (+2 more)
 
 ### Community 15 - "Playbook Experience Replay"
-Cohesion: 0.06
-Nodes (9): get_extractor(), Playbook, PlaybookExtractor, PlaybookStore, run(), TrajectoryStep, WorkflowTrajectory, TestIntegration (+1 more)
+Cohesion: 0.08
+Nodes (5): Playbook, PlaybookExtractor, PlaybookStore, TestIntegration, TestPlaybook
 
 ### Community 16 - "AutomationManager"
 Cohesion: 0.16
-Nodes (4): ChatResult, AutomationManager, TestAutomationEngine, TestAutomationSkillAndAPI
+Nodes (3): AutomationManager, TestAutomationEngine, TestAutomationSkillAndAPI
 
 ### Community 17 - "Lt"
-Cohesion: 0.04
-Nodes (3): jn(), Lt, update()
+Cohesion: 0.02
+Nodes (23): Ao, clone(), Co, en, t(), Ga, ht(), jn() (+15 more)
 
 ### Community 18 - "ol"
-Cohesion: 0.04
-Nodes (14): cl, dl, hl, ic, load(), Ml(), ol, parseMaterials() (+6 more)
+Cohesion: 0.03
+Nodes (19): cl, dl, hl, l(), i(), ic, je, load() (+11 more)
 
 ### Community 19 - "Ambient Desktop Context Stream"
-Cohesion: 0.07
-Nodes (6): AmbientEpisode, ContextStreamAnalyzer, EpisodicRingBuffer, ScreenDiffDetector, WindowObserver, TestAmbientContext
-
-### Community 20 - "time"
-Cohesion: 0.04
-Nodes (15): AgentRole, _detect_interactive_browser_url(), ErrorDiagnoser, setup_logging(), forget(), _forget_score(), _encode_embedding(), extract_and_save_facts() (+7 more)
-
-### Community 21 - "ct"
-Cohesion: 0.06
-Nodes (11): ct(), Es, oc, i(), parseGeometries(), parseImages(), s(), qc (+3 more)
-
-### Community 22 - "en"
 Cohesion: 0.08
-Nodes (5): en, t(), Si(), Ti(), wh()
+Nodes (4): AmbientEpisode, ContextStreamAnalyzer, EpisodicRingBuffer, TestAmbientContext
+
+### Community 20 - "test_openultron_upgrades.py"
+Cohesion: 0.04
+Nodes (15): _detect_interactive_browser_url(), _is_untrusted_source(), _strip_leaked_tool_markup(), extract_think_blocks(), ErrorDiagnoser, setup_logging(), TodoTask, extract_and_save_facts() (+7 more)
+
+### Community 21 - "bt"
+Cohesion: 0.05
+Nodes (11): Aa, bt, ei, gs, ii, parseTextures(), Ra, rt (+3 more)
 
 ### Community 23 - "ol"
 Cohesion: 0.03
-Nodes (20): cl, dl, ei, hl, l(), i(), ic, je (+12 more)
+Nodes (16): cl, dl, hl, l(), i(), ic, je, load() (+8 more)
 
 ### Community 25 - "Legacy Frontend Client Logic"
 Cohesion: 0.04
 Nodes (53): addMemoryForm, addMemoryModal, approvalsBadge, approvalsHistoryBody, cancelAddModalBtn, cancelApprModalBtn, cancelDeleteModalBtn, cancelEditModalBtn (+45 more)
 
-### Community 26 - "Autonomous Playwright Web Agent"
-Cohesion: 0.07
-Nodes (3): BrowserSession, WebAgentLoop, TestWebAgent
-
-### Community 27 - "stock_market.py"
-Cohesion: 0.12
-Nodes (18): execute(), fetch_alpha_vantage(), fetch_yahoo_quote(), _format_result(), _get_av_key(), _normalize_symbol(), run(), execute() (+10 more)
+### Community 27 - "yt"
+Cohesion: 0.04
+Nodes (16): Aa, bt, ct(), ei, Es, ii, li(), i() (+8 more)
 
 ### Community 28 - "Three.js WebGL Bundle (28)"
-Cohesion: 0.05
-Nodes (12): ac, an, cn, dn, fn, hn, ln, on (+4 more)
+Cohesion: 0.04
+Nodes (13): ac, an, cn, dn, fn, hn, la, ln (+5 more)
 
 ### Community 29 - "Three.js WebGL Bundle (29)"
 Cohesion: 0.04
 Nodes (12): ac, an, cn, dn, fn, hn, la, ln (+4 more)
 
-### Community 30 - "TestKnowledgeGraph"
-Cohesion: 0.08
+### Community 30 - "KnowledgeGraph"
+Cohesion: 0.09
 Nodes (6): ingest_fact_text(), KGEdge, KGEntity, KnowledgeGraph, test_e2e_flow_knowledge_graph(), TestKnowledgeGraph
 
-### Community 31 - "AgendaDB"
-Cohesion: 0.05
-Nodes (12): AgendaDB, CalendarEvent, TodoTask, test_agenda_manager_skill_run(), test_calendar_crud(), test_client(), test_email_ai_parsing(), test_rest_api_full_flow() (+4 more)
+### Community 32 - "ChannelBridge"
+Cohesion: 0.17
+Nodes (4): ChannelBridge, ChannelMessage, get_channel_bridge(), TestChannelsEmailAndDesktop
 
-### Community 32 - "execute_code"
-Cohesion: 0.27
-Nodes (4): execute_code(), run(), _validate_python_ast(), TestCodeInterpreter
+### Community 33 - "SecretStore"
+Cohesion: 0.08
+Nodes (7): Subsystem Comparison Matrix, BackupManager, EncryptionError, get_secret_store(), SecretStore, SecretScrubbingFilter, TestSecretStore
 
-### Community 33 - "test_agenda_e2e_3runs.py"
-Cohesion: 0.07
-Nodes (12): EmailScheduler, is_ollama_alive(), InjectionCheckResult, run(), test_agenda_manager_skill_manifest(), test_agenda_manager_unknown_action(), test_email_parsing_handles_llm_error(), test_email_parsing_handles_markdown_fences() (+4 more)
-
-### Community 34 - "test_skills_extended.py"
-Cohesion: 0.11
-Nodes (20): execute(), execute(), execute(), execute(), execute(), test_add_note_run1_preference(), test_add_note_run2_task(), test_add_note_run3_empty_error() (+12 more)
+### Community 34 - "engine.py"
+Cohesion: 0.14
+Nodes (7): 7. AI Agent Subsystems (Minute Breakdown), CycleError, safe_eval_expr(), _eval(), WorkflowEngine, WorkflowGraph, WorkflowNode
 
 ### Community 35 - "Hierarchical Council Governance"
 Cohesion: 0.07
-Nodes (6): AgentCouncil, CritiqueReport, TaskDAG, TaskNode, _make_llm_mock(), TestAgentCouncil
+Nodes (7): AgentCouncil, _run_one(), CritiqueReport, TaskDAG, TaskNode, _make_llm_mock(), TestAgentCouncil
 
 ### Community 36 - "AgentLoop"
 Cohesion: 0.06
-Nodes (21): AgentLoop, _final_result(), _make_registry(), TestAgentLoop, capture(), _tool_result(), TestAgentLoopPhase4Integration, test_agent_auto_opens_browser_when_llm_gives_url() (+13 more)
+Nodes (21): AgentLoop, AppState, _final_result(), _make_registry(), TestAgentLoop, capture(), _tool_result(), TestAgentLoopPhase4Integration (+13 more)
 
 ### Community 37 - "gui_action.py"
-Cohesion: 0.11
-Nodes (13): _annotate_grid_overlay(), _capture_screenshot(), _check_pyautogui(), _perform_click(), _perform_scroll(), _perform_type(), _query_vlm_describe(), _query_vlm_grounding() (+5 more)
+Cohesion: 0.06
+Nodes (20): get_pilot_guard(), _annotate_grid_overlay(), _capture_screenshot(), _check_pyautogui(), _clamp_coord(), create_som_window_crop(), is_password_target(), is_risky_combo() (+12 more)
 
-### Community 38 - "SecretStore"
-Cohesion: 0.10
-Nodes (4): BackupManager, EncryptionError, SecretStore, TestSecretStore
+### Community 38 - "11. Security & Defense-in-Depth Architecture (All 18 Modules)"
+Cohesion: 0.08
+Nodes (17): 11. Security & Defense-in-Depth Architecture (All 18 Modules), ApprovalDecision, ApprovalManager, _worker(), ApprovalRequest, ApprovalStatus, SubprocessSandbox, TestPhase5AttackSuite (+9 more)
 
-### Community 39 - "chat_with_tools"
-Cohesion: 0.11
-Nodes (19): audio_chat(), _call(), chat_with_tools(), _call(), _call(), _oa_call(), _inject_prompt_guided_tools(), _is_local_url() (+11 more)
+### Community 39 - "embed"
+Cohesion: 0.13
+Nodes (16): _call(), _call(), embed(), _embed_cache_get(), _embed_cache_put(), _call(), _oa_call(), list_models() (+8 more)
 
-### Community 40 - "get_agenda_db"
-Cohesion: 0.09
-Nodes (13): get_agenda_db(), CalendarEventCreate, clear_chat_history(), create_calendar_event(), create_todo(), delete_automation(), delete_calendar_event(), delete_memory() (+5 more)
+### Community 40 - "constructor"
+Cohesion: 0.05
+Nodes (24): bc, compileCubemapShader(), compileEquirectangularShader(), _compileMaterial(), constructor(), d(), u(), cs (+16 more)
 
 ### Community 42 - "Communities (217 total, 91 thin omitted)"
 Cohesion: 0.02
 Nodes (118): Communities (217 total, 100 thin omitted), Community 0 - "MemoryDB", Community 101 - "Al", Community 102 - "streaming_voice.py", Community 103 - "test_innovations.py", Community 104 - "3D UI Core Verification Tests", Community 109 - "select_model_for_task", Community 10 - "test_e2e_user_flows_3x.py" (+110 more)
 
-### Community 43 - "ChannelBridge"
-Cohesion: 0.07
-Nodes (7): ChannelBridge, ChannelMessage, DesktopCompanion, main(), main(), start_server(), TestChannelsEmailAndDesktop
+### Community 43 - "Jt"
+Cohesion: 0.06
+Nodes (7): ct(), Es, Jt, i(), Rs, sc, yn()
 
 ### Community 45 - "Ce"
-Cohesion: 0.05
-Nodes (7): Ce, hh, qn, $s, sh, ts(), Vl
+Cohesion: 0.03
+Nodes (10): Ce, hh, ia, qn, $s, se, sh, ts() (+2 more)
 
 ### Community 46 - "Three.js WebGL Bundle (46)"
 Cohesion: 0.05
-Nodes (15): bs, Et, jt(), Mh, mt(), ni, Pt, ws() (+7 more)
+Nodes (16): bs, Et, jt(), Mh, mt(), ni, oi(), Pt (+8 more)
 
 ### Community 47 - "Conversation History & Browser"
-Cohesion: 0.08
-Nodes (4): Message, MessageHistory, fresh_history(), TestMessageHistory
+Cohesion: 0.10
+Nodes (5): Message, MessageHistory, _estimate_effort(), is_live_browser_active(), TestMessageHistory
 
-### Community 48 - ".analyze"
-Cohesion: 0.06
-Nodes (7): UntrustedData, _decode_hdr(), fetch_recent_emails(), _get_credentials(), run(), send_email(), TestPromptInjectionDefender
+### Community 49 - "kl"
+Cohesion: 0.09
+Nodes (6): Jl, kl, Ql, updateMatrixWorld(), vl(), Yl
 
 ### Community 50 - "Pt"
+Cohesion: 0.04
+Nodes (15): bs, Et, jt(), Mh, mt(), ni, oi(), Pt (+7 more)
+
+### Community 52 - "test_skills_extended.py"
+Cohesion: 0.08
+Nodes (30): execute(), execute(), run(), execute(), execute(), execute(), execute(), run() (+22 more)
+
+### Community 53 - "Kn"
+Cohesion: 0.07
+Nodes (4): fs, Kn, qc, xs
+
+### Community 55 - "WakeWordDaemon"
+Cohesion: 0.13
+Nodes (6): compute_rms(), _default_transcribe(), is_openwakeword_available(), main(), WakeWordDaemon, _cb()
+
+### Community 56 - "os"
 Cohesion: 0.05
-Nodes (13): bs, jt(), Mh, mt(), oi(), Pt, ws(), At() (+5 more)
-
-### Community 51 - "Xe"
-Cohesion: 0.12
-Nodes (24): ao(), co(), eo(), fo(), go, ho(), io(), ja() (+16 more)
-
-### Community 52 - "benchmarks.py"
-Cohesion: 0.03
-Nodes (31): _print_status(), AccuracyBenchmark, BenchmarkResult, BenchmarkSuite, LatencyBenchmark, MetricSummary, ResourceBenchmark, EvalPrompt (+23 more)
-
-### Community 53 - "ai"
-Cohesion: 0.06
-Nodes (7): ai, Jl, kl, Ql, updateMatrixWorld(), vl(), Yl
-
-### Community 55 - "_LiveBrowserRunner"
-Cohesion: 0.11
-Nodes (7): get_live_browser(), get_web_agent(), _is_safe_url(), _LiveBrowserRunner, _exec(), run(), run_live()
-
-### Community 56 - "test_major_upgrades.py"
-Cohesion: 0.05
-Nodes (21): detect_gpu_info(), ensure_directories(), get_onboarding_status(), recommend_models(), parse_voice_command(), run(), decode_audio_bytes(), _load_faster_whisper_model() (+13 more)
+Nodes (24): acquire_single_instance_lock(), build_desktop_entry(), install_linux_launcher(), _pid_alive(), release_single_instance_lock(), _xdg_escape_exec_arg(), find_chromium_app_browser(), detect_gpu_info() (+16 more)
 
 ### Community 59 - "InputValidator"
-Cohesion: 0.12
-Nodes (10): extract_artifacts(), InputValidator, chat_with_agent(), chat_with_agent_stream(), _event_generator(), ChatRequest, clipboard_ask(), create_automation_from_text() (+2 more)
+Cohesion: 0.09
+Nodes (15): extract_artifacts(), InputValidator, add_memory(), channels_webhook(), chat_with_agent(), chat_with_agent_stream(), _event_generator(), ChatRequest (+7 more)
 
-### Community 60 - "Tt"
-Cohesion: 0.14
-Nodes (3): gs, Tt, ys
+### Community 60 - "Kn"
+Cohesion: 0.06
+Nodes (5): fs, Kn, qc, rt, xs
 
 ### Community 61 - "Watchdog Module (61)"
 Cohesion: 0.11
@@ -476,213 +487,217 @@ Nodes (4): Watchdog, bad_callback(), TestWatchdog, test_phase_6_triggers()
 Cohesion: 0.08
 Nodes (33): Agenda, Calendar, To-Do Board & AI Email Parser Module, Create/Edit Calendar Event Modal (#agenda-event-modal), Create/Edit Task Modal (#agenda-task-modal), Backend Agenda & Email Parser API (/api/calendar/events, /api/todos, /api/agenda/parse-email), Backend Chat & SSE Streaming API (/api/chat/stream, /api/chat), Backend Hybrid RAG API (/api/rag/documents, /api/rag/upload, /api/rag/ingest, /api/rag/search), Backend Security Token API (/api/security/token, /ws/token), Backend Conversation Sessions API (/api/sessions) (+25 more)
 
-### Community 63 - "Kn"
-Cohesion: 0.08
-Nodes (4): fs, Kn, oi(), qc
+### Community 63 - "ai"
+Cohesion: 0.06
+Nodes (7): ai, Jl, kl, Ql, updateMatrixWorld(), vl(), Yl
 
 ### Community 64 - "Permissions Module (64)"
-Cohesion: 0.11
-Nodes (4): PermissionManager, CheckResult, ToolPolicy, TestPermissionManager
+Cohesion: 0.09
+Nodes (5): PermissionLevel, PermissionManager, CheckResult, ToolPolicy, TestPermissionManager
 
 ### Community 65 - "Rag Module (65)"
-Cohesion: 0.10
-Nodes (9): _chunk_code_lines(), _chunk_plain_text(), _decode_vec(), DocumentRAGStore, _encode_vec(), _extract_csv_chunks(), _extract_docx_text(), _extract_pdf_pages() (+1 more)
+Cohesion: 0.09
+Nodes (17): _chunk_code_lines(), _chunk_markdown_breadcrumbs(), _breadcrumb(), _flush(), _chunk_plain_text(), _current_embed_model(), DocumentRAGStore, _encode_vec() (+9 more)
 
 ### Community 66 - "Test Phase6 Triggers Module (66)"
-Cohesion: 0.11
-Nodes (4): SessionCheckpoint, _sha256(), TestCrashRecoveryScenario, TestSessionCheckpoint
-
-### Community 67 - "Three.js WebGL Bundle (67)"
-Cohesion: 0.06
-Nodes (4): bind(), getValue(), jc, setValue()
+Cohesion: 0.14
+Nodes (3): _sha256(), TestCrashRecoveryScenario, TestSessionCheckpoint
 
 ### Community 68 - "Plan"
 Cohesion: 0.06
-Nodes (6): Plan, Planner, PlanStep, TestPlan, TestPlanner, TestPlanStep
+Nodes (7): Plan, Planner, PlanStep, TestPlan, TestPlanner, TestPlanStep, test_multi_step_goal_planning_accuracy()
 
-### Community 70 - "i"
-Cohesion: 0.14
-Nodes (3): l(), i(), je
+### Community 69 - "Three.js WebGL Bundle (69)"
+Cohesion: 0.06
+Nodes (4): bind(), getValue(), jc, setValue()
+
+### Community 70 - "._execute_single_tool"
+Cohesion: 0.08
+Nodes (7): log_tool_event(), _env_secret_values(), _luhn(), _card_repl(), auto_detect_taint(), TaintLabel, TaintSet
 
 ### Community 73 - "Audit Module (73)"
 Cohesion: 0.17
 Nodes (3): AuditLogger, AuditRecord, TestAuditLogger
 
 ### Community 74 - "HardwareBoundVault"
-Cohesion: 0.08
-Nodes (6): get_vault(), HardwareBoundVault, HardwareFingerprint, test_e2e_flow_vault_lifecycle(), test_e2e_flow_voice_and_gui_dispatch(), TestHardwareBoundVault
+Cohesion: 0.16
+Nodes (3): get_vault(), HardwareBoundVault, TestHardwareBoundVault
+
+### Community 75 - "LatencyBenchmark"
+Cohesion: 0.13
+Nodes (8): 16. Dependencies, Deployment, Testing & Evaluation Suite, LatencyBenchmark, MetricSummary, ResourceBenchmark, test_crash_recovery_latency_sla(), test_resource_benchmark_cpu_sla(), test_single_step_tool_selection_accuracy(), test_phase_8_evaluation()
 
 ### Community 76 - "test_e2e_user_flows_3x.py"
-Cohesion: 0.05
-Nodes (16): PathSandbox, ResourceGuard, SandboxViolation, SubprocessSandbox, run(), run(), run(), run() (+8 more)
+Cohesion: 0.08
+Nodes (11): is_sensitive_file(), PathSandbox, SandboxViolation, run(), run(), run(), run(), test_flow5_sandbox_run1_allowed_workspace_access() (+3 more)
 
-### Community 77 - "parseObject"
-Cohesion: 0.11
-Nodes (6): $l, parseObject(), tc, Ts, Wl, xa
-
-### Community 78 - "Self Correction Module (78)"
+### Community 78 - "TraceStore"
 Cohesion: 0.12
-Nodes (4): DoomLoopDetector, log_tool_event(), is_live_browser_active(), TestDoomLoopDetector
+Nodes (5): Upgrades Implemented on `feat/openultron-upgrades`, ModelRouter, estimate_cloud_cost_usd(), TraceStore, ExecutionTraceStore
 
 ### Community 79 - "Token Rotation Module (79)"
-Cohesion: 0.14
-Nodes (4): TokenRotator, TokenSlot, test_flow1_auth_run3_grace_period_rotation(), TestTokenRotator
+Cohesion: 0.17
+Nodes (4): get_rotator(), TokenRotator, test_flow1_auth_run3_grace_period_rotation(), TestTokenRotator
 
-### Community 80 - ".parse"
+### Community 81 - "RateLimiter"
 Cohesion: 0.12
-Nodes (8): ci, Jn, i(), pi(), sc, ti, Xn(), yn()
+Nodes (5): AccuracyBenchmark, RateLimiter, RateRule, TestRateLimiter, test_safety_defense_rate()
 
-### Community 81 - "MemoryDB"
-Cohesion: 0.05
-Nodes (9): _decode_embedding(), _get_db_path(), MemoryDB, EncryptedMemoryDB, run(), _get_pending_tasks(), _get_recent_memory_snippets(), TestHybridRAG (+1 more)
-
-### Community 84 - "gt"
-Cohesion: 0.07
-Nodes (17): bi(), Ei(), es(), Et, fi(), gi(), gn(), _i() (+9 more)
+### Community 87 - "sandbox.py"
+Cohesion: 0.15
+Nodes (5): execute_code(), get_artifacts_root(), run(), _validate_python_ast(), TestCodeInterpreter
 
 ### Community 89 - "parseObject"
-Cohesion: 0.06
-Nodes (10): Ah, fa, $l, parseObject(), tc, Ts, Wl, xa (+2 more)
+Cohesion: 0.07
+Nodes (11): Ah, fa, fh, $l, parseObject(), ta, tc, Ts (+3 more)
 
 ### Community 90 - "kl"
-Cohesion: 0.10
-Nodes (5): Jl, kl, Ql, vl(), Yl
+Cohesion: 0.06
+Nodes (4): ai, Ea(), Jt, re
 
-### Community 91 - "us"
-Cohesion: 0.15
-Nodes (5): cs, Ll, us(), b(), M()
+### Community 91 - "RAGNAROK PERSONAL AI — Complete System Architecture, ER Diagram, Workflows & Minute Technical Reference"
+Cohesion: 0.14
+Nodes (13): 10. MCP Server (`2025-11-25`) & Client Hub, 13. Desktop App, Tray, Overlay & Packaging Stack, 15. Complete Configuration (`config.toml`) & Environment Variable Reference, 1. Executive Summary & Core Principles, 2. Layered System Architecture Diagram, 4. Complete Entity-Relationship (ER) Diagram, 5. Databases, Storage Engines & Live File Inventory, 8. Complete Skill Catalog (All 26 Registered Skills) (+5 more)
 
 ### Community 92 - "Index Module (92)"
 Cohesion: 0.13
 Nodes (24): Agenda, Calendar, To-Do & AI Email Auto-Scheduler JS Module, Ragnarok Backend REST & WebSocket API Endpoints, Artifact Canvas Preview Modal (#artifact-canvas-modal), Free Local LLM Automations Panel, Ragnarok CLI Terminal Controller (initRagnarokCli), DSP Pipeline Controls Toolbar (Temperature & Voice Style), Top Navigation Header & Single-Page View Router, Chronological Date & Time Schedule Watcher (+16 more)
 
-### Community 93 - "Al"
-Cohesion: 0.15
-Nodes (3): Al, el, Tl()
+### Community 94 - "_mock_response"
+Cohesion: 0.25
+Nodes (4): chat_with_tools(), _mock_response(), capture_post(), TestChatWithTools
 
-### Community 94 - "se"
-Cohesion: 0.05
-Nodes (4): Da, ia, se, ta
-
-### Community 95 - "eh"
-Cohesion: 0.06
-Nodes (5): bo, eh, Fo, No, Oo
-
-### Community 96 - "test_e2e_3runs.py"
-Cohesion: 0.06
-Nodes (8): get_mcp_hub(), MCPHub, MCPServer, MCPStdioClient, MCPTool, run(), test_e2e_flow_mcp_and_forge(), TestMCPHub
+### Community 96 - "test_innovations.py"
+Cohesion: 0.14
+Nodes (6): _clear_interrupt(), interrupt_speech(), run(), speak_streaming(), _stream_llm_tokens(), TestStreamingVoice
 
 ### Community 97 - "HMAC Audit Log Integrity"
-Cohesion: 0.14
-Nodes (3): AuditSigner, _derive_signing_key(), TestAuditSigner
+Cohesion: 0.13
+Nodes (4): AuditSigner, _derive_signing_key(), get_audit_signer(), TestAuditSigner
 
-### Community 98 - "update_calendar_event"
-Cohesion: 0.14
-Nodes (8): CalendarEventUpdate, MemoryUpdateRequest, SessionUpdateRequest, TodoTaskUpdate, update_calendar_event(), update_memory(), update_session_detail(), update_todo()
+### Community 98 - "get_agenda_db"
+Cohesion: 0.11
+Nodes (9): get_agenda_db(), CalendarEventCreate, create_calendar_event(), create_todo(), delete_calendar_event(), parse_email_schedule(), ParseEmailRequest, TodoTaskCreate (+1 more)
+
+### Community 99 - "SileroVAD"
+Cohesion: 0.20
+Nodes (3): 12. Voice, Wake-Word, Vision & Browser Automation Services, listen_with_vad(), SileroVAD
 
 ### Community 100 - "_fake_embed"
-Cohesion: 0.20
-Nodes (5): _fake_embed(), _make_store(), test_live_remember_and_recall(), TestForgetting, TestMemoryStore
+Cohesion: 0.14
+Nodes (8): forget(), _forget_score(), _fake_embed(), _make_store(), test_live_recall_latency(), test_live_remember_and_recall(), TestForgetting, TestMemoryStore
 
-### Community 102 - "run"
-Cohesion: 0.10
-Nodes (8): _clear_interrupt(), interrupt_speech(), listen_with_vad(), run(), SileroVAD, _stream_llm_tokens(), transcribe_audio(), TestStreamingVoice
-
-### Community 103 - "test_innovations.py"
-Cohesion: 0.10
-Nodes (8): audit_with_merkle(), get_merkle_log(), MerkleAuditEntry, MerkleAuditLog, verify_audit_integrity(), test_e2e_flow_merkle_audit_integrity(), TestAuditWithMerkle, TestMerkleAuditLog
+### Community 103 - "MerkleAuditLog"
+Cohesion: 0.08
+Nodes (7): audit_with_merkle(), get_merkle_log(), MerkleAuditEntry, MerkleAuditLog, verify_audit_integrity(), TestAuditWithMerkle, TestMerkleAuditLog
 
 ### Community 104 - "3D UI Core Verification Tests"
 Cohesion: 0.11
 Nodes (9): client(), test_banner_color_33ccff_3x(), test_cli_banner_matches_image_typography_3x(), test_core_mode_state_end_to_end_runs(), test_core_ui_rendered_properly(), test_ragnarok_branding_and_elements_removed_3x(), test_security_token_voice_command_resilience_3x(), test_threejs_static_library_served() (+1 more)
 
-### Community 105 - "yo"
-Cohesion: 0.12
-Nodes (3): jo, qo, yo
+### Community 106 - "SkillRegistry"
+Cohesion: 0.06
+Nodes (8): SessionManager, RagnarokMCPServer, SkillRegistry, fresh_history(), loaded_registry(), TestStreamingAndSessions, TestServerAndUIUpgrades, test_open_browser_manifest()
 
-### Community 106 - "se"
-Cohesion: 0.04
-Nodes (7): en, t(), ia, se, Si(), ta, Ti()
+### Community 109 - "EchoFilter"
+Cohesion: 0.17
+Nodes (6): EchoFilter, is_own_echo(), is_valid_barge_in(), match_ratio(), _norm_words(), _word_match()
 
-### Community 110 - "test_llm.py"
-Cohesion: 0.27
-Nodes (4): _mock_response(), TestChat, capture_post(), TestChatWithTools
+### Community 111 - "voice_id.py"
+Cohesion: 0.13
+Nodes (13): _cosine_similarity(), active(), embed(), enroll(), ensure_model(), fbank(), forget(), is_owner() (+5 more)
 
-### Community 111 - "gt"
-Cohesion: 0.11
-Nodes (13): cs, hs, mi(), f(), g(), h(), m(), x() (+5 more)
+### Community 113 - ".test_ollama_kv_keep_alive_until_shutdown"
+Cohesion: 0.14
+Nodes (6): 6.1 Local Ollama Models (`config.toml` vs Installed Locally), 6.2 Cloud / OpenAI-Compatible Models (`ragnarok/llm.py`), 6.3 KV Cache Pinning (`keep_alive = -1`), 6. LLM Providers, Models, Smart Routing, Prompt Engineering & KV Cache, unload_ollama_models(), _shutdown_unload_ollama_once()
 
 ### Community 116 - "Docker Compose Deployment Stack"
 Cohesion: 0.11
 Nodes (18): container_name, image, ports, restart, volumes, build, container_name, depends_on (+10 more)
 
-### Community 120 - "is_local_router_available"
-Cohesion: 0.27
-Nodes (8): is_local_router_available(), _local_router_enabled(), _local_router_model(), local_router_status(), route_intent_local(), test_local_router_classifies_when_ollama_ready(), test_local_router_rejects_unknown_label(), test_local_router_returns_none_when_ollama_down()
+### Community 117 - "BriefingReport"
+Cohesion: 0.15
+Nodes (4): BriefingReport, _get_pending_tasks(), _get_recent_memory_snippets(), MorningBriefingEngine
 
-### Community 123 - "yo"
+### Community 118 - "zl"
+Cohesion: 0.16
+Nodes (3): n(), parseShapes(), zl
+
+### Community 119 - "pathlib"
+Cohesion: 0.03
+Nodes (25): _listen_once(), _mic_worker(), get_extractor(), run(), TrajectoryStep, WorkflowTrajectory, run(), Skill (+17 more)
+
+### Community 120 - "is_local_router_available"
+Cohesion: 0.17
+Nodes (10): get_ollama_kv_status(), is_local_router_available(), _local_router_enabled(), _local_router_model(), local_router_status(), ollama_keep_alive_value(), route_intent_local(), test_local_router_classifies_when_ollama_ready() (+2 more)
+
+### Community 121 - "benchmarks.py"
 Cohesion: 0.10
-Nodes (6): Ba, Ko, Na, _o, qo, yo
+Nodes (10): BenchmarkResult, BenchmarkSuite, EvalPrompt, MemoryRecallCase, MultiStepGoal, SafetyThreatCase, main(), EvaluationRunner (+2 more)
+
+### Community 122 - "MCPHub"
+Cohesion: 0.17
+Nodes (3): get_mcp_hub(), MCPHub, test_e2e_flow_mcp_and_forge()
 
 ### Community 124 - "Architecture Docs & Pillars"
 Cohesion: 0.12
 Nodes (19): 11 Pillars of Super AI Agents, Ambient Cognitive Context Stream (ambient_context.py), Hierarchical Multi-Agent Governance The Council (council.py), Offline VLM GUI Grounding (gui_action.py), Temporal Knowledge Graph Memory Yggdrasil (knowledge_graph.py), Native MCP Client Hub & Auto-Forge (mcp_hub.py), P2P Local LAN Mesh Swarm Valhalla Cluster (mesh_swarm.py), Experience Replay Buffer & Playbooks (playbook.py) (+11 more)
 
-### Community 126 - "WorkingMemoryManager"
-Cohesion: 0.13
-Nodes (3): WorkingMemory, WorkingMemoryManager, TestWorkingMemory
+### Community 125 - "email_client.py"
+Cohesion: 0.22
+Nodes (5): _decode_hdr(), fetch_recent_emails(), _get_credentials(), run(), send_email()
+
+### Community 126 - ".get"
+Cohesion: 0.09
+Nodes (5): TestAddNote, TestGetTime, TestReadFile, TestSearchFiles, TestSkillRegistry
 
 ### Community 129 - "Three.js WebGL Bundle (129)"
 Cohesion: 0.24
 Nodes (16): ps(), B(), F(), H(), I(), J(), K(), N() (+8 more)
 
-### Community 130 - "ErrorSentinel"
-Cohesion: 0.05
-Nodes (9): BriefingReport, ErrorAlert, ErrorSentinel, get_shadow_worker(), GitIntelligence, MorningBriefingEngine, ShadowWorker, test_e2e_flow_shadow_worker_sentinel() (+1 more)
+### Community 131 - "phone_link.py"
+Cohesion: 0.10
+Nodes (19): _allowed_hosts(), _host_is_local(), require_local_origin(), allowed(), disable(), enable(), _key_path(), locked() (+11 more)
 
-### Community 131 - "add_memory"
-Cohesion: 0.18
-Nodes (5): add_memory(), channels_webhook(), MemoryCreateRequest, SecurityHeadersMiddleware, verify_token()
-
-### Community 132 - "Three.js WebGL Bundle (132)"
+### Community 132 - "ps"
 Cohesion: 0.24
 Nodes (16): ps(), B(), F(), H(), I(), J(), K(), N() (+8 more)
 
-### Community 133 - "Jt"
-Cohesion: 0.05
-Nodes (4): Ea(), ec, Jt, re
+### Community 133 - "NeonStore"
+Cohesion: 0.08
+Nodes (13): _env(), get_neon_store(), get_pinecone_store(), get_redis_cache(), get_storage_status(), NeonStore, PineconeStore, RedisCache (+5 more)
 
-### Community 135 - "Ce"
-Cohesion: 0.04
-Nodes (9): Ce, ge, hh, qn, p(), $s, sh, ts() (+1 more)
+### Community 138 - "HardwareFingerprint"
+Cohesion: 0.15
+Nodes (4): HardwareFingerprint, test_e2e_flow_shadow_worker_sentinel(), test_e2e_flow_vault_lifecycle(), test_e2e_flow_voice_and_gui_dispatch()
 
-### Community 138 - "Graph Report - RAGNAROK_PERSONAL_AI  (2026-12-18)"
+### Community 140 - "MCPStdioClient"
+Cohesion: 0.19
+Nodes (3): MCPServer, MCPStdioClient, MCPTool
+
+### Community 141 - "Al"
+Cohesion: 0.15
+Nodes (3): Al, el, Tl()
+
+### Community 142 - "parametrize"
 Cohesion: 0.18
-Nodes (10): Community Hubs (Navigation), Corpus Check, God Nodes (most connected - your core abstractions), Graph Freshness, Graph Report - RAGNAROK_PERSONAL_AI  (2026-12-18), Import Cycles, Knowledge Gaps, Suggested Questions (+2 more)
+Nodes (5): test_calendar_crud(), test_rest_api_full_flow(), test_rest_api_todos_date_time_filter(), test_todo_crud(), test_todo_date_time_range_filter()
 
-### Community 144 - "yt"
-Cohesion: 0.05
-Nodes (8): Aa, bt, ei, ii, li(), parseTextures(), Ra, yt
+### Community 145 - "Al"
+Cohesion: 0.15
+Nodes (3): Al, el, Tl()
 
-### Community 146 - "execute"
-Cohesion: 0.32
-Nodes (5): execute(), run(), test_fetch_web_run1_success(), test_fetch_web_run2_truncation(), test_fetch_web_run3_invalid_protocol()
-
-### Community 147 - "bt"
-Cohesion: 0.05
-Nodes (10): Aa, bt, ct(), Es, gs, li(), Ra, rt (+2 more)
+### Community 146 - "chat"
+Cohesion: 0.14
+Nodes (10): active_model(), _active_provider(), chat(), select_model_for_task(), stream_chat(), _track_ollama_model(), run(), summarize_media_bytes() (+2 more)
 
 ### Community 148 - "package.json"
 Cohesion: 0.38
 Nodes (5): dependencies, @neon/config@^1.18.1, @neon/env@^2.1.30, @neon/config, @neon/env
 
-### Community 149 - "get_time.py"
-Cohesion: 0.33
-Nodes (5): execute(), run(), test_get_time_run1_human(), test_get_time_run2_iso(), test_get_time_run3_default_and_run()
-
-### Community 150 - "flush_sentence"
-Cohesion: 0.14
-Nodes (6): _play_audio_interruptible(), _speak_pyttsx3_sync(), speak_streaming(), flush_sentence(), _synthesize_kokoro(), _synthesize_piper()
+### Community 150 - "RagnarokDesktopApp"
+Cohesion: 0.23
+Nodes (3): is_backend_ready(), main(), RagnarokDesktopApp
 
 ### Community 151 - "System Requirements & Pillars"
 Cohesion: 0.17
@@ -692,25 +707,37 @@ Nodes (13): FR2.1 Skill Registration (Dwarven Forge), FR2.2 Dynamic Tool Selecti
 Cohesion: 0.18
 Nodes (13): Four Roles of Ragnarok (Heimdall, Mimir, Odin, Thor), Complete Project Explanation & Requirements Guide, 8-Step Prompt Processing Workflow, Ragnarok Technology Stack, Personal Agenda, Calendar, To-Do & Schedule Watcher Suite, Local Memory & Data Storage (db/ragnarok_memory.db, data/, logs/), WebRTC Screen Sharing & Multimodal Vision Stream, Ragnarok README Overview (+5 more)
 
-### Community 153 - ".get"
-Cohesion: 0.17
-Nodes (4): TestAddNote, TestGetTime, TestReadFile, TestSearchFiles
+### Community 153 - "screen_act_api"
+Cohesion: 0.20
+Nodes (6): analyze_screen(), _resolve_screen_bytes(), screen_act_api(), screen_suggest_api(), ScreenActRequest, ScreenAnalyzeRequest
 
-### Community 154 - "search_files.py"
-Cohesion: 0.33
-Nodes (5): execute(), run(), test_search_files_run1_pattern(), test_search_files_run2_content(), test_search_files_run3_no_match()
+### Community 154 - "council.py"
+Cohesion: 0.21
+Nodes (3): AgentRole, get_council(), run()
 
-### Community 157 - "Al"
-Cohesion: 0.15
-Nodes (3): Al, el, Tl()
+### Community 155 - "unittest_mock"
+Cohesion: 0.11
+Nodes (18): execute(), fetch_alpha_vantage(), fetch_yahoo_quote(), _format_result(), _get_av_key(), _normalize_symbol(), run(), execute() (+10 more)
 
-### Community 158 - "parametrize"
-Cohesion: 0.29
-Nodes (3): test_static_and_root_files_in_sync(), test_ui_associated_endpoints(), test_ui_index_serves_all_5_views()
+### Community 158 - "tauri.conf.json"
+Cohesion: 0.13
+Nodes (14): app, security, windows, build, frontendDist, bundle, active, icon (+6 more)
 
 ### Community 159 - "ds"
 Cohesion: 0.13
 Nodes (9): ds(), F(), G(), k(), V(), z(), jo, wo (+1 more)
+
+### Community 160 - "SystemPromptBuilder"
+Cohesion: 0.14
+Nodes (7): 6.4 Prompt Engineering & Reasoning Harness, head_tail_truncate(), PromptSection, SystemPromptBuilder, format_time_context(), get_current_tz_name(), set_request_timezone()
+
+### Community 161 - "Any"
+Cohesion: 0.16
+Nodes (9): audio_chat(), _extract_balanced_json_objects(), _inject_prompt_guided_tools(), _is_local_url(), _openai_chat_with_tools(), _call(), _parse_text_tool_calls(), _reject_json_constant() (+1 more)
+
+### Community 162 - "s"
+Cohesion: 0.36
+Nodes (7): s(), C(), G(), H(), O(), U(), z()
 
 ### Community 163 - "Three.js WebGL Bundle (163)"
 Cohesion: 0.29
@@ -720,37 +747,61 @@ Nodes (6): ds(), F(), G(), k(), V(), z()
 Cohesion: 0.50
 Nodes (3): Completed, Optional Future Work, Roadmap
 
-### Community 166 - "Project State"
-Cohesion: 0.50
-Nodes (3): Active Provider Configuration, Optional Unconfigured Integrations (Requires User Credentials), Project State
+### Community 166 - "get_provider_status"
+Cohesion: 0.09
+Nodes (14): Active Provider Configuration, Optional Unconfigured Integrations (Requires User Credentials), Project State, configure_provider(), get_provider_status(), is_ollama_alive(), ensure_directories(), get_onboarding_status() (+6 more)
 
-### Community 170 - "ChatToolResult"
-Cohesion: 0.42
-Nodes (3): ChatToolResult, ToolCall, TestAgentLoopSafetyIntegration
+### Community 168 - "MemoryStore"
+Cohesion: 0.11
+Nodes (3): _print_status(), MemoryEntry, MemoryStore
 
-### Community 172 - "configure_provider"
-Cohesion: 0.50
-Nodes (3): configure_provider(), ProviderConfigRequest, update_llm_provider()
+### Community 170 - "run"
+Cohesion: 0.29
+Nodes (3): run(), test_agenda_manager_skill_run(), test_agenda_manager_unknown_action()
 
-### Community 173 - "Three.js WebGL Bundle (173)"
-Cohesion: 0.36
-Nodes (7): s(), C(), G(), H(), O(), U(), z()
+### Community 171 - "test_phase7_ui.py"
+Cohesion: 0.10
+Nodes (7): auth_headers(), client(), TestAuthSecurity, TestExecutionLogs, TestMemoryManager, TestSettingsEndpoint, TestSystemStatus
 
 ### Community 174 - "Problem Statement Module (174)"
 Cohesion: 0.29
 Nodes (7): Contextual Amnesia, FR1.1 Episodic Memory (Muninn Saga-Log), FR1.2 Semantic Memory (Mimir's Well), FR1.3 Memory Consolidation & Forgetting (Norns), FR4.2 Contextual Proactivity (Odin's Ravens), NFR2.1 Responsiveness (<800ms), NFR4.2 User Control over Memory
 
-### Community 176 - "App Module (176)"
-Cohesion: 0.57
-Nodes (7): apiFetch(), escapeHtml(), loadApprovals(), loadLogs(), loadMemories(), loadSettings(), switchView()
+### Community 175 - "ChatToolResult"
+Cohesion: 0.27
+Nodes (5): ChatResult, ChatToolResult, ToolCall, TestChat, TestAgentLoopSafetyIntegration
 
-### Community 184 - "parametrize"
+### Community 176 - "App Module (176)"
+Cohesion: 0.46
+Nodes (8): Client-Side & Desktop Security Hardening, apiFetch(), escapeHtml(), loadApprovals(), loadLogs(), loadMemories(), loadSettings(), switchView()
+
+### Community 177 - "_FakeChatResult"
 Cohesion: 0.21
 Nodes (6): _FakeChatResult, _patched_chat(), _side_effect(), _fake_chat(), _fake_llm_chat(), _fake_llm_chat()
+
+### Community 180 - "EmailScheduler"
+Cohesion: 0.19
+Nodes (4): EmailScheduler, test_email_ai_parsing(), test_email_parsing_handles_llm_error(), test_email_parsing_handles_markdown_fences()
+
+### Community 181 - ".test_wake_daemon_and_floating_overlay_pill"
+Cohesion: 0.12
+Nodes (10): ask_ragnarok_api(), build_overlay_stylesheet(), _get_overlay_client(), is_overlay_available(), launch_overlay(), _position_bottom_center(), _show_response(), _submit() (+2 more)
+
+### Community 183 - "us"
+Cohesion: 0.11
+Nodes (13): cs, hs, mi(), f(), g(), h(), m(), x() (+5 more)
+
+### Community 185 - "mi"
+Cohesion: 0.24
+Nodes (7): mi(), f(), g(), h(), m(), x(), y()
 
 ### Community 186 - "Problem Statement Module (186)"
 Cohesion: 0.50
 Nodes (5): Loss of Data Sovereignty, FR4.1 Always-On Background Processing (Heimdall), Local Ollama Inference (127.0.0.1:11434), NFR2.2 Resource Footprint (<=30%), Ragnarok Sovereign Personal AI Agent
+
+### Community 188 - "Graph Report - RAGNAROK_PERSONAL_AI  (2026-12-18)"
+Cohesion: 0.18
+Nodes (10): Community Hubs (Navigation), Corpus Check, God Nodes (most connected - your core abstractions), Graph Freshness, Graph Report - RAGNAROK_PERSONAL_AI  (2026-12-18), Import Cycles, Knowledge Gaps, Suggested Questions (+2 more)
 
 ### Community 189 - "Gemini Module (189)"
 Cohesion: 0.50
@@ -760,57 +811,69 @@ Nodes (4): graphify-out/graph.json, graphify-out/GRAPH_REPORT.md, Graphify Knowl
 Cohesion: 0.50
 Nodes (4): NFR1.1 Local-First Architecture, NFR1.2 Encrypted Memory at Rest (AES-128 Fernet), NFR1.3 Fully Local LLM Inference, Security & Encryption Dependency (cryptography>=42.0)
 
-### Community 196 - "s"
-Cohesion: 0.36
-Nodes (7): s(), C(), G(), H(), O(), U(), z()
+### Community 197 - "_is_safe_url"
+Cohesion: 0.22
+Nodes (5): get_live_browser(), get_web_agent(), _is_safe_url(), run(), run_live()
 
-### Community 197 - "constructor"
-Cohesion: 0.08
-Nodes (17): bc, compileCubemapShader(), compileEquirectangularShader(), _compileMaterial(), constructor(), d(), u(), ge (+9 more)
+### Community 199 - "test_e2e_user_flows_3x.py"
+Cohesion: 0.06
+Nodes (17): IPRateLimiter, client(), test_flow1_auth_run1_valid_active_token(), test_flow1_auth_run2_invalid_token_rejected(), test_flow2_csrf_run1_allowed_local_origin(), test_flow2_csrf_run2_blocked_foreign_origin(), test_flow2_csrf_run3_blocked_dns_rebinding_host(), test_flow3_chat_run3_empty_query_rejected() (+9 more)
 
-### Community 198 - "SkillRegistry"
-Cohesion: 0.04
-Nodes (28): AgentResult, ArchitectAgent, AuditResult, ExecutorAgent, SecurityAuditorAgent, SwarmOrchestrator, SwarmResult, get_skill_forge() (+20 more)
+### Community 207 - "httpx"
+Cohesion: 0.09
+Nodes (15): _capture_screenshot(), _describe_image(), run(), analyze_screen_and_suggest_actions(), analyze_screen_frame(), get_screen_metadata(), _is_valid_image_bytes(), _ollama_moondream_call() (+7 more)
 
-### Community 199 - "IPRateLimiter"
-Cohesion: 0.15
-Nodes (7): check_ip_rate_limit(), get_client_ip(), IPRateLimiter, test_flow9_ratelimit_run1_within_limit(), test_flow9_ratelimit_run2_burst_throttled(), test_flow9_ratelimit_run3_independent_client_ips(), TestIPRateLimiter
+### Community 209 - "test_agenda_e2e_3runs.py"
+Cohesion: 0.25
+Nodes (3): test_agenda_manager_skill_manifest(), test_rest_api_email_parse_mocked(), test_rest_api_unauthorized()
 
-### Community 207 - "app.py"
-Cohesion: 0.03
-Nodes (32): get_channel_bridge(), get_kg(), get_rag_store(), get_audit_signer(), _host_is_local(), require_local_origin(), get_rotator(), run() (+24 more)
+### Community 212 - "3. End-to-End Workflows & Sequence Diagrams"
+Cohesion: 0.33
+Nodes (6): 3.1 `AgentLoop.chat_stream()` Turn Lifecycle & Pre-Call Reasoning Harness, 3.2 Always-On `"June"` Wake-Word Daemon & Floating Overlay Pill, 3.3 8-Stage Security, RBAC, Taint, Approval & Audit Gate, 3.4 Hybrid Document & Codebase RAG (`RRF k=60`), 3.5 Desktop App, Watchdog & Ollama KV Cache (`keep_alive = -1`) Lifecycle, 3. End-to-End Workflows & Sequence Diagrams
 
-### Community 211 - "_extract_a11y_tree"
+### Community 213 - "_extract_a11y_tree"
 Cohesion: 0.33
 Nodes (3): _extract_a11y_tree(), _walk(), _extract_som_elements()
 
-### Community 213 - "Wn"
-Cohesion: 0.08
-Nodes (9): ci, Jn, la, pi(), _s(), ti, updateMatrixWorld(), Wn (+1 more)
+### Community 218 - "WorkingMemoryManager"
+Cohesion: 0.13
+Nodes (4): WorkingMemory, WorkingMemoryManager, TestWorkingMemory, test_phase_2_memory_and_skills()
 
-### Community 219 - "mi"
-Cohesion: 0.24
-Nodes (7): mi(), f(), g(), h(), m(), x(), y()
+### Community 219 - "s"
+Cohesion: 0.36
+Nodes (7): s(), C(), G(), H(), O(), U(), z()
+
+### Community 223 - "constructor"
+Cohesion: 0.07
+Nodes (11): Ah, fa, fh, $l, parseObject(), ta, tc, Ts (+3 more)
+
+### Community 225 - "parametrize"
+Cohesion: 0.20
+Nodes (4): client(), test_static_and_root_files_in_sync(), test_ui_associated_endpoints(), test_ui_index_serves_all_5_views()
+
+### Community 228 - "Executive Summary"
+Cohesion: 0.50
+Nodes (3): Executive Summary, OpenUltron vs. Ragnarok — Deep Code-Level Comparison & Upgrade Plan, Verification
 
 ## Knowledge Gaps
-- **51 isolated node(s):** `Ambient Cognitive Context Stream (ambient_context.py)`, `Hierarchical Multi-Agent Governance The Council (council.py)`, `Temporal Knowledge Graph Memory Yggdrasil (knowledge_graph.py)`, `Native MCP Client Hub & Auto-Forge (mcp_hub.py)`, `Experience Replay Buffer & Playbooks (playbook.py)` (+46 more)
-  These have ≤1 connection - possible missing edges or undocumented components. (Counts symbols only; 2515 node(s) total have ≤1 connection when file, concept and rationale nodes are included.)
-- **89 thin communities (<3 nodes) omitted from report** — run `graphify query` to explore isolated nodes.
+- **52 isolated node(s):** `ragnarok-desktop`, `Ambient Cognitive Context Stream (ambient_context.py)`, `Hierarchical Multi-Agent Governance The Council (council.py)`, `Temporal Knowledge Graph Memory Yggdrasil (knowledge_graph.py)`, `Native MCP Client Hub & Auto-Forge (mcp_hub.py)` (+47 more)
+  These have ≤1 connection - possible missing edges or undocumented components. (Counts symbols only; 2685 node(s) total have ≤1 connection when file, concept and rationale nodes are included.)
+- **104 thin communities (<3 nodes) omitted from report** — run `graphify query` to explore isolated nodes.
 
 ## Suggested Questions
 _Questions this graph is uniquely positioned to answer:_
 
 - **Why does `Graph Report - RAGNAROK_PERSONAL_AI  (2026-12-18)` connect `Graph Report - RAGNAROK_PERSONAL_AI  (2026-12-18)` to `Communities (217 total, 91 thin omitted)`?**
   _High betweenness centrality (0.019) - this node is a cross-community bridge._
-- **What connects `Ambient Cognitive Context Stream (ambient_context.py)`, `Hierarchical Multi-Agent Governance The Council (council.py)`, `Temporal Knowledge Graph Memory Yggdrasil (knowledge_graph.py)` to the rest of the system?**
-  _51 weakly-connected nodes found - possible documentation gaps or missing edges._
-- **Should `Any` be split into smaller, more focused modules?**
-  _Cohesion score 0.08250355618776671 - nodes in this community are weakly interconnected._
+- **What connects `ragnarok-desktop`, `Ambient Cognitive Context Stream (ambient_context.py)`, `Hierarchical Multi-Agent Governance The Council (council.py)` to the rest of the system?**
+  _52 weakly-connected nodes found - possible documentation gaps or missing edges._
+- **Should `app.py` be split into smaller, more focused modules?**
+  _Cohesion score 0.06892655367231638 - nodes in this community are weakly interconnected._
 - **Why does `Communities (217 total, 100 thin omitted)` connect `Communities (217 total, 91 thin omitted)` to `Graph Report - RAGNAROK_PERSONAL_AI  (2026-12-18)`?**
-  _High betweenness centrality (0.015) - this node is a cross-community bridge._
+  _High betweenness centrality (0.013) - this node is a cross-community bridge._
 - **Should `Three.js WebGL Bundle (1)` be split into smaller, more focused modules?**
   _Cohesion score 0.01723745591079759 - nodes in this community are weakly interconnected._
-- **Why does `Suggested Questions` connect `Graph Report - RAGNAROK_PERSONAL_AI  (2026-12-18)` to `ErrorSentinel`, `SkillRegistry`, `test_e2e_user_flows_3x.py`, `AutomationManager`, `MemoryDB`?**
+- **Why does `AgentLoop` connect `AgentLoop` to `SystemPromptBuilder`, `Permissions Module (64)`, `7. AI Agent Subsystems (Minute Breakdown)`, `engine.py`, `Executive Summary`, `gui_action.py`, `._execute_single_tool`, `ReasoningHarness`, `post`, `Audit Module (73)`, `SkillRegistry`, `Conversation History & Browser`, `AutomationManager`, `RateLimiter`, `ChatToolResult`, `test_openultron_upgrades.py`, `Graph Report - RAGNAROK_PERSONAL_AI  (2026-12-18)`, `main`?**
   _High betweenness centrality (0.013) - this node is a cross-community bridge._
-- **Should `chat` be split into smaller, more focused modules?**
-  _Cohesion score 0.09523809523809523 - nodes in this community are weakly interconnected._
+- **Should `7. AI Agent Subsystems (Minute Breakdown)` be split into smaller, more focused modules?**
+  _Cohesion score 0.0928030303030303 - nodes in this community are weakly interconnected._

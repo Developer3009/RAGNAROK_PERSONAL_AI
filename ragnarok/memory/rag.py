@@ -3,17 +3,13 @@ ragnarok/memory/rag.py
 ──────────────────────
 Hybrid Document & Codebase RAG Engine for Ragnarok.
 
-Supports:
-  - PDF (.pdf via pypdf)
-  - Word documents (.docx via stdlib zipfile + XML parser)
-  - Spreadsheets (.csv, .tsv)
-  - Markdown, text, JSON, YAML, TOML, HTML (.md, .txt, .json, .yaml, .yml, .toml, .html)
-  - Source code (.py, .js, .ts, .tsx, .jsx, .go, .rs, .java, .c, .cpp, .h) with line-aware chunking
-
-Retrieval:
-  - Hybrid scoring: alpha * cosine_similarity + (1 - alpha) * normalized_fts5_bm25
-  - Works completely offline even when embeddings are unavailable (BM25 + token overlap fallback)
-  - Returns exact file/page/line citations for every chunk
+Upgraded with OpenUltron parity:
+  - Reciprocal Rank Fusion (RRF, k=60, fetch_k=top_k*3) replacing naive linear blending.
+  - Vectorized L2-normalized NumPy matrix matmul + np.argpartition top-k (no struct.unpack loops).
+  - Fence-aware Markdown header breadcrumb chunking.
+  - DOCX 64 MiB zip-bomb protection, binary NUL-byte sniffing, and sensitive-file skipping.
+  - `embedding_model_version` column on `rag_chunks` (auto-migrated).
+  - Thread-safe `threading.RLock` around SQLite WAL connection.
 """
 
 from __future__ import annotations
@@ -25,6 +21,7 @@ import logging
 import re
 import sqlite3
 import struct
+import threading
 import time
 import uuid
 import xml.etree.ElementTree as ET
@@ -37,10 +34,13 @@ import numpy as np
 
 from ragnarok import llm
 from ragnarok.config import settings
+from ragnarok.safety.sandbox import is_sensitive_file
 
 logger = logging.getLogger(__name__)
 
 _RAG_DB_NAME = "ragnarok_rag.db"
+_DOCX_MAX_XML_BYTES = 64 * 1024 * 1024   # 64 MiB zip-bomb cap
+_RRF_K = 60
 
 _CODE_EXTENSIONS = {
     ".py", ".js", ".ts", ".tsx", ".jsx", ".go", ".rs", ".java", ".c", ".cpp", ".h", ".hpp",
@@ -62,13 +62,14 @@ CREATE TABLE IF NOT EXISTS rag_documents (
 );
 
 CREATE TABLE IF NOT EXISTS rag_chunks (
-    id          TEXT PRIMARY KEY,
-    doc_id      TEXT NOT NULL REFERENCES rag_documents(id) ON DELETE CASCADE,
-    chunk_index INTEGER NOT NULL,
-    locator     TEXT NOT NULL DEFAULT '',
-    text        TEXT NOT NULL,
-    embedding   BLOB,
-    created_at  REAL NOT NULL
+    id                      TEXT PRIMARY KEY,
+    doc_id                  TEXT NOT NULL REFERENCES rag_documents(id) ON DELETE CASCADE,
+    chunk_index             INTEGER NOT NULL,
+    locator                 TEXT NOT NULL DEFAULT '',
+    text                    TEXT NOT NULL,
+    embedding               BLOB,
+    embedding_model_version TEXT NOT NULL DEFAULT '',
+    created_at              REAL NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_rag_chunks_doc ON rag_chunks(doc_id);
 """
@@ -101,19 +102,27 @@ class RAGHit:
         return f"[{self.file_name}{loc}]"
 
 
+def reciprocal_rank_fusion(
+    ranked_lists: list[tuple[list[str], float]],
+    *,
+    k: int = _RRF_K,
+) -> dict[str, float]:
+    """Scale-invariant weighted Reciprocal Rank Fusion across multiple retrievers."""
+    scores: dict[str, float] = {}
+    for ids, weight in ranked_lists:
+        for rank, doc_id in enumerate(ids, start=1):
+            scores[doc_id] = scores.get(doc_id, 0.0) + weight / (k + rank)
+    return scores
+
+
+def _looks_binary(sample: bytes) -> bool:
+    return b"\x00" in sample[:4096]
+
+
 def _encode_vec(vec: list[float] | None) -> bytes | None:
     if not vec:
         return None
-    return struct.pack(f"<{len(vec)}f", *vec)
-
-
-def _decode_vec(blob: bytes | None) -> np.ndarray | None:
-    if not blob:
-        return None
-    n = len(blob) // 4
-    if n == 0:
-        return None
-    return np.array(struct.unpack(f"<{n}f", blob), dtype=np.float32)
+    return np.asarray(vec, dtype=np.float32).tobytes()
 
 
 def _try_embed(text: str) -> list[float] | None:
@@ -124,13 +133,27 @@ def _try_embed(text: str) -> list[float] | None:
         return None
 
 
+def _current_embed_model() -> str:
+    try:
+        return str(llm.get_provider_status()["models"]["embed"])
+    except Exception:
+        return settings.model_embed
+
+
 def _extract_docx_text(path: Path) -> list[tuple[str, str]]:
-    """Extract paragraphs from a .docx archive using stdlib zipfile + ElementTree."""
+    """Extract paragraphs from .docx with zip-bomb uncompressed-size guard."""
     paragraphs: list[str] = []
     with zipfile.ZipFile(path, "r") as zf:
         if "word/document.xml" not in zf.namelist():
             return []
+        info = zf.getinfo("word/document.xml")
+        if info.file_size > _DOCX_MAX_XML_BYTES:
+            raise ValueError(
+                f"DOCX XML size ({info.file_size:,} bytes) exceeds 64 MiB safety cap."
+            )
         xml_bytes = zf.read("word/document.xml")
+    if len(xml_bytes) > _DOCX_MAX_XML_BYTES:
+        raise ValueError("DOCX expanded XML exceeded 64 MiB safety cap.")
     root = ET.fromstring(xml_bytes)
     ns = {"w": "http://schemas.openxmlformats.org/wordprocessingml/2006/main"}
     for p in root.findall(".//w:p", ns):
@@ -142,7 +165,6 @@ def _extract_docx_text(path: Path) -> list[tuple[str, str]]:
 
 
 def _extract_pdf_pages(path: Path) -> list[tuple[str, str]]:
-    """Extract text page-by-page from a PDF file."""
     try:
         from pypdf import PdfReader
     except ImportError as exc:
@@ -154,7 +176,7 @@ def _extract_pdf_pages(path: Path) -> list[tuple[str, str]]:
         txt = (page.extract_text() or "").strip()
         if not txt:
             continue
-        for sub_idx, (loc_sub, body) in enumerate(_chunk_plain_text(txt)):
+        for sub_idx, (_, body) in enumerate(_chunk_plain_text(txt)):
             locator = f"p.{idx}" if sub_idx == 0 else f"p.{idx}.{sub_idx + 1}"
             chunks.append((locator, body))
     return chunks
@@ -170,10 +192,8 @@ def _extract_csv_chunks(path: Path, rows_per_chunk: int = 25) -> list[tuple[str,
     header = " | ".join(rows[0])
     chunks: list[tuple[str, str]] = []
     for start in range(1, len(rows), rows_per_chunk):
-        batch = rows[start:start + rows_per_chunk]
-        lines = [f"Columns: {header}"]
-        for r in batch:
-            lines.append(" | ".join(r))
+        batch = rows[start : start + rows_per_chunk]
+        lines = [f"Columns: {header}"] + [" | ".join(r) for r in batch]
         end_row = start + len(batch)
         chunks.append((f"rows {start + 1}-{end_row}", "\n".join(lines)))
     if not chunks:
@@ -181,8 +201,58 @@ def _extract_csv_chunks(path: Path, rows_per_chunk: int = 25) -> list[tuple[str,
     return chunks
 
 
+def _chunk_markdown_breadcrumbs(text: str, chunk_size: int | None = None) -> list[tuple[str, str]]:
+    """Fence-aware Markdown chunker preserving active heading breadcrumbs."""
+    c_size = int(chunk_size or settings.rag_config.get("chunk_size", 900))
+    lines = text.splitlines()
+    if not lines:
+        return []
+
+    heading_stack: list[tuple[int, str]] = []
+    buf: list[str] = []
+    buf_chars = 0
+    in_fence = False
+    chunks: list[tuple[str, str]] = []
+    sec_idx = 1
+
+    def _breadcrumb() -> str:
+        return " > ".join(h for _, h in heading_stack) or f"sec {sec_idx}"
+
+    def _flush() -> None:
+        nonlocal sec_idx, buf, buf_chars
+        body = "\n".join(buf).strip()
+        if body:
+            crumb = _breadcrumb()
+            prefixed = f"[{crumb}]\n{body}" if heading_stack else body
+            chunks.append((crumb[:80], prefixed))
+            sec_idx += 1
+        buf = []
+        buf_chars = 0
+
+    for line in lines:
+        stripped = line.strip()
+        if stripped.startswith(("```", "~~~")):
+            in_fence = not in_fence
+        m_h = None if in_fence else re.match(r"^(#{1,6})\s+(.+?)\s*$", line)
+        if m_h:
+            if buf:
+                _flush()
+            lvl = len(m_h.group(1))
+            title = m_h.group(2).strip()
+            heading_stack = [(l, h) for l, h in heading_stack if l < lvl]
+            heading_stack.append((lvl, title))
+            continue
+        if buf and buf_chars + len(line) + 1 > c_size:
+            _flush()
+        buf.append(line)
+        buf_chars += len(line) + 1
+
+    if buf:
+        _flush()
+    return chunks
+
+
 def _chunk_code_lines(text: str, chunk_size: int = 900) -> list[tuple[str, str]]:
-    """Line-and-symbol-aware chunker for source code files."""
     lines = text.splitlines()
     if not lines:
         return []
@@ -191,7 +261,6 @@ def _chunk_code_lines(text: str, chunk_size: int = 900) -> list[tuple[str, str]]
     buf: list[str] = []
     buf_chars = 0
     start_line = 1
-
     boundary_re = re.compile(r"^\s*(def |async def |class |function |export |func |fn |pub fn )")
 
     for i, line in enumerate(lines, start=1):
@@ -199,7 +268,6 @@ def _chunk_code_lines(text: str, chunk_size: int = 900) -> list[tuple[str, str]]
         is_boundary = bool(boundary_re.match(line)) and buf_chars >= chunk_size // 2
         if buf and (buf_chars + line_len > chunk_size or is_boundary):
             chunks.append((f"L{start_line}-L{i - 1}", "\n".join(buf)))
-            # 3-line overlap for context continuity
             overlap = buf[-3:] if len(buf) > 3 else buf[-1:]
             buf = list(overlap)
             buf_chars = sum(len(x) + 1 for x in buf)
@@ -248,46 +316,56 @@ def _chunk_plain_text(
 
 
 class DocumentRAGStore:
-    """
-    Persistent SQLite + FTS5 + Vector hybrid document and codebase retriever.
-    """
+    """Thread-safe SQLite + FTS5 + Vectorized RRF hybrid retriever."""
 
     def __init__(self, db_path: Path | None = None) -> None:
         self._db_path = db_path or (settings.db_dir / _RAG_DB_NAME)
         self._db_path.parent.mkdir(parents=True, exist_ok=True)
+        self._lock = threading.RLock()
         self._conn = sqlite3.connect(str(self._db_path), check_same_thread=False)
         self._conn.row_factory = sqlite3.Row
-        self._conn.execute("PRAGMA journal_mode=WAL")
-        self._conn.execute("PRAGMA foreign_keys=ON")
-        self._conn.executescript(_SCHEMA_SQL)
-        self._fts_enabled = False
-        try:
-            self._conn.executescript(_FTS_SQL)
-            self._fts_enabled = True
-        except sqlite3.OperationalError:
+        with self._lock:
+            self._conn.execute("PRAGMA journal_mode=WAL")
+            self._conn.execute("PRAGMA foreign_keys=ON")
+            self._conn.executescript(_SCHEMA_SQL)
+            # Schema migration for existing DBs missing embedding_model_version
+            cols = {r["name"] for r in self._conn.execute("PRAGMA table_info(rag_chunks)").fetchall()}
+            if "embedding_model_version" not in cols:
+                self._conn.execute("ALTER TABLE rag_chunks ADD COLUMN embedding_model_version TEXT NOT NULL DEFAULT ''")
             self._fts_enabled = False
-        self._conn.commit()
+            try:
+                self._conn.executescript(_FTS_SQL)
+                self._fts_enabled = True
+            except sqlite3.OperationalError:
+                self._fts_enabled = False
+            self._conn.commit()
 
     def close(self) -> None:
-        self._conn.close()
+        with self._lock:
+            self._conn.close()
 
     def ingest_file(self, file_path: Path | str, *, force: bool = False) -> dict[str, Any]:
-        """Parse, chunk, index (FTS5 + optional embeddings) a file into the RAG store."""
         path = Path(file_path).resolve()
         if not path.exists() or not path.is_file():
             raise FileNotFoundError(f"File not found: {path}")
+        if is_sensitive_file(path):
+            raise ValueError(f"Skipped sensitive/credential file: {path.name}")
 
         ext = path.suffix.lower()
         if ext not in _SUPPORTED_EXTENSIONS:
             raise ValueError(f"Unsupported file extension '{ext}' for {path.name}")
 
         raw_bytes = path.read_bytes()
+        if ext not in (".pdf", ".docx") and _looks_binary(raw_bytes):
+            raise ValueError(f"Skipped binary file containing NUL bytes: {path.name}")
+
         sha256 = hashlib.sha256(raw_bytes).hexdigest()
 
-        existing = self._conn.execute(
-            "SELECT id, sha256, chunk_count FROM rag_documents WHERE path = ?",
-            (str(path),),
-        ).fetchone()
+        with self._lock:
+            existing = self._conn.execute(
+                "SELECT id, sha256, chunk_count FROM rag_documents WHERE path = ?",
+                (str(path),),
+            ).fetchone()
         if existing and existing["sha256"] == sha256 and not force:
             return {
                 "status": "unchanged",
@@ -305,6 +383,9 @@ class DocumentRAGStore:
         elif ext in _CODE_EXTENSIONS:
             text = raw_bytes.decode("utf-8", errors="replace")
             chunks = _chunk_code_lines(text, chunk_size=int(settings.rag_config.get("chunk_size", 900)))
+        elif ext in (".md", ".markdown"):
+            text = raw_bytes.decode("utf-8", errors="replace")
+            chunks = _chunk_markdown_breadcrumbs(text)
         else:
             text = raw_bytes.decode("utf-8", errors="replace")
             if ext in (".html", ".htm"):
@@ -321,13 +402,13 @@ class DocumentRAGStore:
         )
 
     def ingest_text(self, name: str, content: str, *, file_type: str = "txt") -> dict[str, Any]:
-        """Index raw text (e.g. uploaded snippet or note) under a logical document name."""
         sha256 = hashlib.sha256(content.encode("utf-8")).hexdigest()
         virtual_path = f"memory://{name}"
-        existing = self._conn.execute(
-            "SELECT id, sha256, chunk_count FROM rag_documents WHERE path = ?",
-            (virtual_path,),
-        ).fetchone()
+        with self._lock:
+            existing = self._conn.execute(
+                "SELECT id, sha256, chunk_count FROM rag_documents WHERE path = ?",
+                (virtual_path,),
+            ).fetchone()
         if existing and existing["sha256"] == sha256:
             return {
                 "status": "unchanged",
@@ -335,7 +416,7 @@ class DocumentRAGStore:
                 "file_name": name,
                 "chunks": existing["chunk_count"],
             }
-        chunks = _chunk_plain_text(content)
+        chunks = _chunk_markdown_breadcrumbs(content) if file_type in ("md", "markdown") else _chunk_plain_text(content)
         return self._store_chunks(
             path_str=virtual_path,
             file_name=name,
@@ -346,18 +427,21 @@ class DocumentRAGStore:
         )
 
     def ingest_directory(self, directory: Path | str, *, recursive: bool = True) -> dict[str, Any]:
-        """Index all supported files in a directory."""
         root = Path(directory).resolve()
         if not root.exists() or not root.is_dir():
             raise FileNotFoundError(f"Directory not found: {root}")
         iterator = root.rglob("*") if recursive else root.glob("*")
         indexed = 0
         unchanged = 0
+        skipped_sensitive = 0
         errors: list[str] = []
         for p in iterator:
             if not p.is_file() or p.suffix.lower() not in _SUPPORTED_EXTENSIONS:
                 continue
             if any(part.startswith(".") or part in ("node_modules", "__pycache__", ".venv") for part in p.parts):
+                continue
+            if is_sensitive_file(p):
+                skipped_sensitive += 1
                 continue
             try:
                 res = self.ingest_file(p)
@@ -367,7 +451,7 @@ class DocumentRAGStore:
                     indexed += 1
             except Exception as exc:
                 errors.append(f"{p.name}: {exc}")
-        return {"indexed": indexed, "unchanged": unchanged, "errors": errors}
+        return {"indexed": indexed, "unchanged": unchanged, "skipped_sensitive": skipped_sensitive, "errors": errors}
 
     def _store_chunks(
         self,
@@ -384,107 +468,146 @@ class DocumentRAGStore:
 
         doc_id = str(uuid.uuid4())
         now = time.time()
-        self._conn.execute(
-            """
-            INSERT INTO rag_documents (id, path, file_name, file_type, sha256, chunk_count, indexed_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?)
-            """,
-            (doc_id, path_str, file_name, file_type, sha256, len(chunks), now),
-        )
-        for idx, (locator, body) in enumerate(chunks):
-            chunk_id = str(uuid.uuid4())
-            vec = _try_embed(body)
+        embed_ver = _current_embed_model()
+        with self._lock:
             self._conn.execute(
                 """
-                INSERT INTO rag_chunks (id, doc_id, chunk_index, locator, text, embedding, created_at)
+                INSERT INTO rag_documents (id, path, file_name, file_type, sha256, chunk_count, indexed_at)
                 VALUES (?, ?, ?, ?, ?, ?, ?)
                 """,
-                (chunk_id, doc_id, idx, locator, body, _encode_vec(vec), now),
+                (doc_id, path_str, file_name, file_type, sha256, len(chunks), now),
             )
-            if self._fts_enabled:
+            for idx, (locator, body) in enumerate(chunks):
+                chunk_id = str(uuid.uuid4())
+                vec = _try_embed(body)
                 self._conn.execute(
-                    "INSERT INTO rag_chunks_fts (chunk_id, doc_id, text) VALUES (?, ?, ?)",
-                    (chunk_id, doc_id, body),
+                    """
+                    INSERT INTO rag_chunks (id, doc_id, chunk_index, locator, text, embedding, embedding_model_version, created_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (chunk_id, doc_id, idx, locator, body, _encode_vec(vec), embed_ver if vec else "", now),
                 )
-        self._conn.commit()
+                if self._fts_enabled:
+                    self._conn.execute(
+                        "INSERT INTO rag_chunks_fts (chunk_id, doc_id, text) VALUES (?, ?, ?)",
+                        (chunk_id, doc_id, body),
+                    )
+            self._conn.commit()
         return {"status": "indexed", "doc_id": doc_id, "file_name": file_name, "chunks": len(chunks)}
 
     def search(self, query: str, top_k: int | None = None, *, query_embedding: list[float] | None = None) -> list[RAGHit]:
-        """Hybrid BM25 (FTS5) + Vector cosine similarity search with citations."""
+        """Hybrid BM25 (FTS5) + Vectorized NumPy cosine search fused with RRF (k=60)."""
         k = int(top_k or settings.rag_config.get("top_k", 6))
         alpha = float(settings.rag_config.get("hybrid_alpha", 0.65))
+        fetch_k = max(k * 3, 24)
         if not query.strip():
             return []
 
-        rows = self._conn.execute(
-            """
-            SELECT c.id, c.doc_id, c.locator, c.text, c.embedding, d.file_name, d.path
-            FROM rag_chunks c
-            JOIN rag_documents d ON d.id = c.doc_id
-            """
-        ).fetchall()
+        with self._lock:
+            rows = self._conn.execute(
+                """
+                SELECT c.id, c.doc_id, c.locator, c.text, c.embedding, d.file_name, d.path
+                FROM rag_chunks c
+                JOIN rag_documents d ON d.id = c.doc_id
+                """
+            ).fetchall()
         if not rows:
             return []
 
-        # 1. Keyword scores via FTS5 BM25 (with token-overlap fallback)
+        row_map = {r["id"]: r for r in rows}
+
+        # 1. Keyword ranked list via FTS5 BM25 (or token-overlap fallback)
+        kw_ranked: list[str] = []
         kw_scores: dict[str, float] = {}
         tokens = [t.strip('"*\'.,?!()[]{}') for t in query.lower().split() if len(t.strip('"*\'.,?!()[]{}')) >= 2]
         if self._fts_enabled and tokens:
             fts_q = " OR ".join(f'"{t}"' for t in tokens[:12])
             try:
-                fts_rows = self._conn.execute(
-                    """
-                    SELECT chunk_id, bm25(rag_chunks_fts) AS rank
-                    FROM rag_chunks_fts
-                    WHERE rag_chunks_fts MATCH ?
-                    ORDER BY rank
-                    LIMIT ?
-                    """,
-                    (fts_q, max(k * 6, 30)),
-                ).fetchall()
-                if fts_rows:
-                    max_r = max(abs(float(r["rank"])) for r in fts_rows) or 1.0
-                    for r in fts_rows:
-                        kw_scores[r["chunk_id"]] = abs(float(r["rank"])) / max_r
+                with self._lock:
+                    fts_rows = self._conn.execute(
+                        """
+                        SELECT chunk_id, bm25(rag_chunks_fts) AS rank
+                        FROM rag_chunks_fts
+                        WHERE rag_chunks_fts MATCH ?
+                        ORDER BY rank
+                        LIMIT ?
+                        """,
+                        (fts_q, fetch_k),
+                    ).fetchall()
+                for r in fts_rows:
+                    cid = r["chunk_id"]
+                    kw_ranked.append(cid)
+                    kw_scores[cid] = abs(float(r["rank"]))
             except sqlite3.OperationalError:
                 pass
 
-        if not kw_scores and tokens:
+        if not kw_ranked and tokens:
+            overlap_pairs: list[tuple[float, str]] = []
             for r in rows:
                 low = r["text"].lower()
                 hits = sum(1 for t in tokens if t in low)
                 if hits:
-                    kw_scores[r["id"]] = hits / len(tokens)
+                    overlap_pairs.append((hits / len(tokens), r["id"]))
+            overlap_pairs.sort(key=lambda x: x[0], reverse=True)
+            for sc, cid in overlap_pairs[:fetch_k]:
+                kw_ranked.append(cid)
+                kw_scores[cid] = sc
 
-        # 2. Vector scores (when query embedding & chunk embeddings exist)
+        # 2. Vectorized L2-normalized NumPy matmul + argpartition top-k
+        vec_ranked: list[str] = []
+        vec_scores: dict[str, float] = {}
         q_vec: np.ndarray | None = None
         if query_embedding is not None:
-            q_vec = np.array(query_embedding, dtype=np.float32)
+            q_vec = np.asarray(query_embedding, dtype=np.float32)
         else:
             raw_q = _try_embed(query)
             if raw_q:
-                q_vec = np.array(raw_q, dtype=np.float32)
+                q_vec = np.asarray(raw_q, dtype=np.float32)
 
-        q_norm = float(np.linalg.norm(q_vec)) if q_vec is not None else 0.0
+        if q_vec is not None and q_vec.size > 0:
+            q_norm = float(np.linalg.norm(q_vec))
+            if q_norm > 0:
+                q_unit = q_vec / q_norm
+                dim = q_unit.size
+                vec_ids: list[str] = []
+                vec_list: list[np.ndarray] = []
+                for r in rows:
+                    blob = r["embedding"]
+                    if blob and len(blob) == dim * 4:
+                        vec_ids.append(r["id"])
+                        vec_list.append(np.frombuffer(blob, dtype=np.float32))
+                if vec_list:
+                    mat = np.vstack(vec_list)
+                    norms = np.linalg.norm(mat, axis=1, keepdims=True)
+                    norms[norms == 0] = 1.0
+                    sims = (mat / norms) @ q_unit
+                    take = min(fetch_k, len(sims))
+                    top_idx = np.argpartition(sims, -take)[-take:]
+                    top_idx = top_idx[np.argsort(sims[top_idx])[::-1]]
+                    for i in top_idx:
+                        sim_val = float(sims[i])
+                        if sim_val > 0.0:
+                            cid = vec_ids[int(i)]
+                            vec_ranked.append(cid)
+                            vec_scores[cid] = sim_val
 
+        # 3. Scale-invariant RRF fusion
+        ranked_lists: list[tuple[list[str], float]] = []
+        if vec_ranked:
+            ranked_lists.append((vec_ranked, alpha))
+        if kw_ranked:
+            ranked_lists.append((kw_ranked, 1.0 - alpha if vec_ranked else 1.0))
+
+        fused = reciprocal_rank_fusion(ranked_lists, k=_RRF_K)
+        if not fused:
+            return []
+
+        top_ids = sorted(fused.keys(), key=lambda cid: fused[cid], reverse=True)[:k]
         hits_out: list[RAGHit] = []
-        for r in rows:
-            kw_s = kw_scores.get(r["id"], 0.0)
-            vec_s = 0.0
-            c_vec = _decode_vec(r["embedding"]) if q_vec is not None else None
-            if q_vec is not None and c_vec is not None and q_norm > 0 and len(c_vec) == len(q_vec):
-                c_norm = float(np.linalg.norm(c_vec))
-                if c_norm > 0:
-                    vec_s = max(0.0, float(np.dot(q_vec, c_vec) / (q_norm * c_norm)))
-
-            if q_vec is not None and c_vec is not None:
-                total = alpha * vec_s + (1.0 - alpha) * kw_s
-            else:
-                total = kw_s
-
-            if total <= 0.0:
+        for cid in top_ids:
+            r = row_map.get(cid)
+            if not r:
                 continue
-
             hits_out.append(
                 RAGHit(
                     chunk_id=r["id"],
@@ -493,27 +616,27 @@ class DocumentRAGStore:
                     path=r["path"],
                     locator=r["locator"],
                     text=r["text"],
-                    score=round(total, 4),
-                    vector_score=round(vec_s, 4),
-                    keyword_score=round(kw_s, 4),
+                    score=round(fused[cid], 5),
+                    vector_score=round(vec_scores.get(cid, 0.0), 4),
+                    keyword_score=round(kw_scores.get(cid, 0.0), 4),
                 )
             )
-
-        hits_out.sort(key=lambda h: h.score, reverse=True)
-        return hits_out[:k]
+        return hits_out
 
     def list_documents(self) -> list[dict[str, Any]]:
-        rows = self._conn.execute(
-            "SELECT id, path, file_name, file_type, sha256, chunk_count, indexed_at FROM rag_documents ORDER BY indexed_at DESC"
-        ).fetchall()
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT id, path, file_name, file_type, sha256, chunk_count, indexed_at FROM rag_documents ORDER BY indexed_at DESC"
+            ).fetchall()
         return [dict(r) for r in rows]
 
     def delete_document(self, doc_id: str) -> bool:
-        if self._fts_enabled:
-            self._conn.execute("DELETE FROM rag_chunks_fts WHERE doc_id = ?", (doc_id,))
-        cur = self._conn.execute("DELETE FROM rag_documents WHERE id = ?", (doc_id,))
-        self._conn.commit()
-        return cur.rowcount > 0
+        with self._lock:
+            if self._fts_enabled:
+                self._conn.execute("DELETE FROM rag_chunks_fts WHERE doc_id = ?", (doc_id,))
+            cur = self._conn.execute("DELETE FROM rag_documents WHERE id = ?", (doc_id,))
+            self._conn.commit()
+            return cur.rowcount > 0
 
 
 _rag_store: DocumentRAGStore | None = None

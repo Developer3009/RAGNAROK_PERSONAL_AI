@@ -114,7 +114,7 @@ User request: {request}
         try:
             result = llm.chat(
                 messages=[{"role": "user", "content": prompt}],
-                model=settings.model_small,
+                model=llm.active_model("small"),
                 temperature=0.0,
             )
             import json, re
@@ -152,11 +152,12 @@ class SecurityAuditorAgent:
     """
 
     _SENSITIVE_PATTERNS = [
-        r"(?i)(api[_\-\s]?key|bearer|secret|password|passwd|token)[^\w].*",
-        r"sk-[A-Za-z0-9]{20,}",          # OpenAI-style API key
-        r"(?i)-----BEGIN\s+(RSA|EC|OPENSSH|PRIVATE)\s+KEY",  # private keys
-        r"(?i)AKIA[0-9A-Z]{16}",          # AWS access key
-        r"(?i)ghp_[A-Za-z0-9]{36}",       # GitHub PAT
+        r"(?i)(api[_\-\s]?key|bearer|secret|password|passwd|access[_\-\s]?token)\s*[:=]\s*['\"]?[A-Za-z0-9_\-\.]{6,}",
+        r"\b(?:sk|rk|pk)-[A-Za-z0-9_-]{16,}",
+        r"\bnvapi-[A-Za-z0-9_-]{20,}",
+        r"(?i)-----BEGIN\s+(RSA|EC|OPENSSH|PRIVATE)\s+KEY",
+        r"\bAKIA[0-9A-Z]{16}\b",
+        r"\b(?:ghp|gho|github_pat)_[A-Za-z0-9_]{20,}",
     ]
 
     def audit(self, result: AgentResult) -> AuditResult:
@@ -233,16 +234,17 @@ class ExecutorAgent:
         """
         Run the agent loop for this input, optionally restricting to allowed_tools.
         """
-        # Create a filtered registry view if Architect specified tools
+        # Create a filtered registry copy without mutating internals if valid skills matched
         registry = self._registry
         if allowed_tools:
             from ragnarok.skills.registry import SkillRegistry
-            filtered = SkillRegistry()
-            for name in allowed_tools:
-                sk = self._registry.get(name)
-                if sk:
-                    filtered._skills[name] = sk
-            registry = filtered
+            matched = [self._registry.get(name) for name in allowed_tools]
+            matched = [sk for sk in matched if sk is not None]
+            if matched:
+                filtered = SkillRegistry()
+                for sk in matched:
+                    filtered.register(sk.manifest, sk.fn)
+                registry = filtered
 
         loop = AgentLoop(
             registry=registry,
@@ -264,7 +266,7 @@ class SwarmOrchestrator:
       2. If complexity='simple' and no tools needed → answer directly via small model.
       3. If complexity='complex' → dispatch to ExecutorAgent (possibly in a thread).
       4. SecurityAuditorAgent always runs on the final answer before returning.
-      5. If audit fails (risk ≥ 0.6) → return a safe refusal with the risk report.
+      5. If audit fails (risk >= 0.5) → return a safe refusal with the risk report.
 
     Speculative mode (enable_speculative=True):
       The Architect launches the Executor call speculatively in a background thread
@@ -309,10 +311,18 @@ class SwarmOrchestrator:
 
         # ── Step 2: Route to executor or direct answer ─────────────────────────
         if complexity == "simple" and not needs_tools:
-            # Fast path: answer directly without a full tool-calling loop
+            sys_mem = None
+            if self._executor._memory_fn:
+                try:
+                    m = self._executor._memory_fn(user_input)
+                    if m:
+                        sys_mem = f"Relevant memories:\n{m}"
+                except Exception:
+                    pass
             direct = llm.chat(
                 messages=[{"role": "user", "content": user_input}],
-                model=settings.model_small,
+                model=llm.active_model("small"),
+                system=sys_mem,
                 temperature=0.7,
             )
             agent_result = AgentResult(
@@ -379,7 +389,7 @@ class SwarmOrchestrator:
                 future.cancel()
                 direct = llm.chat(
                     messages=[{"role": "user", "content": user_input}],
-                    model=settings.model_small,
+                    model=llm.active_model("small"),
                     temperature=0.7,
                 )
                 return AgentResult(

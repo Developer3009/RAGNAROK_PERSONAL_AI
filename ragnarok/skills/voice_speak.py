@@ -1,30 +1,21 @@
 """
 ragnarok/skills/voice_speak.py
 ───────────────────────────────
-Innovation #3 (Audio Out): Convert text to speech using Piper TTS — a
-fast, offline, neural text-to-speech system that runs entirely on CPU.
-
-Piper is developed by Rhasspy and produces high-quality, natural-sounding
-voices from ONNX models. No internet connection required.
-
-Flow:
-  1. Call `piper` CLI subprocess (must be installed and on PATH).
-  2. Pass text via stdin, receive WAV audio via stdout.
-  3. Play the WAV through the default audio output device using sounddevice.
-
-Alternatively, if `piper` CLI is not available, falls back to
-`pyttsx3` (Windows/Linux offline TTS) or raises a clear error.
-
-MANIFEST:
-  name: voice_speak
-  description: Speak text aloud using a local offline text-to-speech engine (Piper TTS or pyttsx3).
-  risk_level: low
+Cross-platform TTS discovery chain (OpenUltron parity, post-pyttsx3 removal):
+  1. Kokoro neural TTS (if installed, cached LRU)
+  2. Edge Neural TTS (optional, with automatic Devanagari / Hinglish routing)
+  3. Piper offline ONNX TTS CLI (when `piper` + `.onnx` model are available)
+  4. OS native speech CLI fallback (`spd-say`, `espeak-ng`, `say`, PowerShell SAPI)
 """
 
 from __future__ import annotations
 
-import json
+import asyncio
+import io
 import logging
+import os
+import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -38,8 +29,8 @@ logger = logging.getLogger(__name__)
 MANIFEST = SkillManifest(
     name="voice_speak",
     description=(
-        "Convert text to speech and play it aloud using a local offline TTS engine "
-        "(Piper TTS preferred, pyttsx3 fallback). No internet connection is required."
+        "Convert text to speech and play it aloud using local/neural TTS discovery "
+        "(Kokoro -> Edge TTS -> Piper -> OS speech fallback)."
     ),
     risk_level="low",
     required_permissions=[],
@@ -50,31 +41,37 @@ MANIFEST = SkillManifest(
         },
         "voice_model": {
             "type": "string",
-            "description": "Path to a Piper ONNX voice model file (.onnx). Leave empty to use pyttsx3 fallback.",
-        },
-        "rate": {
-            "type": "number",
-            "description": "Speech rate multiplier for pyttsx3 (default: 1.0). Range: 0.5–2.0.",
+            "description": "Path to a Piper ONNX voice model file (.onnx), optional.",
         },
     },
     required=["text"],
 )
 
-# Max characters to prevent runaway TTS
 _MAX_TEXT_LEN = 2000
-# Serialize TTS playback across worker threads; isolate pyttsx3/espeak in a child process
 _TTS_LOCK = threading.Lock()
+
+_HINGLISH_WORDS = frozenset(
+    "hai hain tha thi nahi nahin kya kyun kyon haan aur toh bhi abhi kuch koi baat kar karo "
+    "karna karenge karunga raha rahi rahe gaya gayi bolo batao theek thik accha acha aap tum "
+    "mujhe aapka aapki aapko kaise kaisa kab kahan yeh woh mein ka ki ke ko se ne lekin "
+    "kyunki bahut zyada thoda thodi chahiye sakta sakte hoga hogi baad pehle aaj kal".split()
+)
+
+
+def is_hindi_or_hinglish(text: str) -> bool:
+    """Detect Devanagari script or Hinglish Latin text for proper voice routing."""
+    if re.search(r"[\u0900-\u097f]", text or ""):
+        return True
+    words = re.findall(r"[a-z]+", (text or "").lower())
+    hits = sum(w in _HINGLISH_WORDS for w in words)
+    return hits >= 2 and hits >= 0.25 * max(1, len(words))
 
 
 def _speak_piper(text: str, voice_model: str) -> str:
     """Synthesize speech via Piper TTS CLI and play it."""
-    try:
-        import sounddevice as sd
-        import soundfile as sf
-    except ImportError:
-        raise RuntimeError("sounddevice and soundfile required: pip install sounddevice soundfile")
+    import sounddevice as sd
+    import soundfile as sf
 
-    # Write to a temp WAV file
     with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as tmp:
         tmp_path = tmp.name
 
@@ -90,87 +87,64 @@ def _speak_piper(text: str, voice_model: str) -> str:
             err = result.stderr.decode("utf-8", errors="replace")
             raise RuntimeError(f"Piper exited {result.returncode}: {err}")
 
-        # Play audio
         data, sr = sf.read(tmp_path, dtype="float32")
         sd.play(data, samplerate=sr)
         sd.wait()
         return f"[Spoken via Piper TTS model: {Path(voice_model).name}]"
     finally:
-        try:
-            Path(tmp_path).unlink(missing_ok=True)
-        except Exception:
-            pass
-
-
-def _speak_pyttsx3(text: str, rate_mult: float) -> str:
-    """Fallback: speak via pyttsx3 (Windows SAPI / eSpeak on Linux) in an isolated subprocess."""
-    try:
-        import pyttsx3  # noqa: F401
-    except ImportError:
-        raise RuntimeError("pyttsx3 not installed: pip install pyttsx3")
-
-    script = (
-        "import json, sys, pyttsx3\n"
-        "payload = json.loads(sys.stdin.read())\n"
-        "engine = pyttsx3.init()\n"
-        "voices = engine.getProperty('voices') or []\n"
-        "chosen = None\n"
-        "for kw in ('zira', 'aria', 'jenny', 'samantha', 'female', 'woman'):\n"
-        "    for v in voices:\n"
-        "        meta = (str(getattr(v, 'id', '')) + ' ' + str(getattr(v, 'name', '')) + ' ' + str(getattr(v, 'gender', ''))).lower()\n"
-        "        if kw in meta and ('en' in meta or kw in ('zira', 'aria', 'jenny', 'samantha')):\n"
-        "            chosen = v.id\n"
-        "            break\n"
-        "    if chosen:\n"
-        "        break\n"
-        "if chosen:\n"
-        "    try: engine.setProperty('voice', chosen)\n"
-        "    except Exception: pass\n"
-        "elif sys.platform.startswith('linux'):\n"
-        "    try: engine.setProperty('voice', 'en-us+f3')\n"
-        "    except Exception: pass\n"
-        "default_rate = engine.getProperty('rate')\n"
-        "engine.setProperty('rate', int(default_rate * payload['rate_mult']))\n"
-        "engine.say(payload['text'])\n"
-        "engine.runAndWait()\n"
-    )
-    payload = json.dumps({"text": text, "rate_mult": rate_mult})
-    with _TTS_LOCK:
-        proc = subprocess.run(
-            [sys.executable, "-c", script],
-            input=payload,
-            text=True,
-            capture_output=True,
-            timeout=60,
-        )
-    if proc.returncode != 0:
-        err = (proc.stderr or proc.stdout or f"exit code {proc.returncode}").strip()
-        raise RuntimeError(f"pyttsx3 failed ({err})")
-    return "[Spoken via pyttsx3 offline TTS]"
+        Path(tmp_path).unlink(missing_ok=True)
 
 
 def _check_piper_available(voice_model: str) -> bool:
-    """Return True if `piper` is on PATH and the model file exists."""
-    import shutil
     if not shutil.which("piper"):
         return False
     return bool(voice_model) and Path(voice_model).exists()
 
 
+def _speak_edge_tts(text: str) -> str | None:
+    """Optional Edge Neural TTS fallback (auto-routes Hindi/Hinglish text)."""
+    try:
+        import edge_tts
+        import sounddevice as sd
+        import soundfile as sf
+    except ImportError:
+        return None
+
+    voice = (
+        os.environ.get("RAGNAROK_HINDI_VOICE", "hi-IN-SwaraNeural")
+        if is_hindi_or_hinglish(text)
+        else os.environ.get("RAGNAROK_EDGE_VOICE", "en-US-AriaNeural")
+    )
+
+    async def _grab() -> bytes:
+        buf = bytearray()
+        async for chunk in edge_tts.Communicate(text, voice).stream():
+            if chunk["type"] == "audio":
+                buf.extend(chunk["data"])
+        return bytes(buf)
+
+    audio_bytes = asyncio.run(_grab())
+    data, sr = sf.read(io.BytesIO(audio_bytes), dtype="float32")
+    sd.play(data, samplerate=sr)
+    sd.wait()
+    return f"[Spoken via Edge TTS: {voice}]"
+
+
+def _speak_os_cli(text: str) -> str | None:
+    """Last-resort offline OS speech CLI (no Python extra required)."""
+    if sys.platform == "darwin" and shutil.which("say"):
+        subprocess.run(["say", text], timeout=60, check=True)
+        return "[Spoken via macOS say]"
+    if sys.platform.startswith("linux"):
+        for tool in ("spd-say", "espeak-ng", "espeak"):
+            exe = shutil.which(tool)
+            if exe:
+                subprocess.run([exe, text], timeout=60, check=True)
+                return f"[Spoken via {tool}]"
+    return None
+
+
 def run(args: dict) -> str:
-    """
-    Skill entry point.
-
-    Args:
-        args: {
-          "text": str (required),
-          "voice_model": str (path to .onnx, optional),
-          "rate": float (1.0 default, pyttsx3 only)
-        }
-
-    Returns:
-        Status string confirming speech was played.
-    """
     text = str(args.get("text", "")).strip()
     if not text:
         return "ERROR: 'text' parameter is required."
@@ -178,24 +152,45 @@ def run(args: dict) -> str:
         text = text[:_MAX_TEXT_LEN] + "..."
         logger.warning("voice_speak: text truncated to %d chars", _MAX_TEXT_LEN)
 
-    voice_model = str(args.get("voice_model", "")).strip()
-    rate_mult = float(args.get("rate", 1.0))
-    rate_mult = max(0.5, min(2.0, rate_mult))
+    voice_model = str(args.get("voice_model") or os.environ.get("RAGNAROK_PIPER_MODEL", "")).strip()
 
-    # Try Piper if model path provided
-    if _check_piper_available(voice_model):
+    with _TTS_LOCK:
+        # 1. Explicit Piper model when available
+        if _check_piper_available(voice_model):
+            try:
+                return _speak_piper(text, voice_model)
+            except Exception as exc:
+                logger.warning("Piper TTS failed: %s", exc)
+
+        # 2. Kokoro cached neural TTS (via streaming_voice LRU)
         try:
-            return _speak_piper(text, voice_model)
+            from ragnarok.skills.streaming_voice import _play_audio_interruptible, _synthesize_kokoro
+            wav = _synthesize_kokoro(text)
+            if wav:
+                stop = threading.Event()
+                _play_audio_interruptible(wav, stop)
+                return "[Spoken via Kokoro neural TTS]"
         except Exception as exc:
-            logger.warning("Piper TTS failed (%s); falling back to pyttsx3", exc)
+            logger.debug("Kokoro TTS unavailable: %s", exc)
 
-    # Fallback to pyttsx3
-    try:
-        return _speak_pyttsx3(text, rate_mult)
-    except RuntimeError as exc:
-        return (
-            f"TTS unavailable: {exc}\n\n"
-            "To enable voice output, install ONE of:\n"
-            "  1. Piper TTS: https://github.com/rhasspy/piper  +  pip install sounddevice soundfile\n"
-            "  2. pyttsx3: pip install pyttsx3"
-        )
+        # 3. Edge Neural TTS (if installed)
+        try:
+            edge_res = _speak_edge_tts(text)
+            if edge_res:
+                return edge_res
+        except Exception as exc:
+            logger.debug("Edge TTS failed: %s", exc)
+
+        # 4. OS native speech CLI fallback
+        try:
+            cli_res = _speak_os_cli(text)
+            if cli_res:
+                return cli_res
+        except Exception as exc:
+            logger.debug("OS TTS fallback failed: %s", exc)
+
+    return (
+        "TTS unavailable on server: no local TTS backend found "
+        "(browser speechSynthesis handles voice output in the Web UI). "
+        "Install kokoro, edge-tts, piper-tts, or espeak-ng for server-side audio."
+    )

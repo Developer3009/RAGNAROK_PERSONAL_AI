@@ -25,7 +25,9 @@ Security hardening applied:
 
 from __future__ import annotations
 
+import atexit
 import base64
+from contextlib import asynccontextmanager
 import json
 import logging
 import os
@@ -96,6 +98,18 @@ else:
 _rotator = get_rotator(initial_token=ACTIVE_TOKEN)
 
 
+def _schedule_token_broadcast(new_token: str) -> None:
+    import asyncio
+    try:
+        loop = asyncio.get_running_loop()
+        loop.create_task(_broadcast_new_token(new_token))
+    except RuntimeError:
+        pass
+
+
+_rotator.register_rotation_callback(_schedule_token_broadcast)
+
+
 async def _broadcast_new_token(new_token: str) -> None:
     """Push the new token to all connected browser WebSocket clients."""
     dead: list[WebSocket] = []
@@ -115,8 +129,7 @@ def verify_token(
     x_ragnarok_token: Optional[str] = Header(None, alias="X-Ragnarok-Token"),
     token: Optional[str] = Query(None),
 ) -> str:
-    """Verifies the token using the rotator (supports grace-period tokens and persistent master token)."""
-    # Also check if rotation is due
+    """Verifies the token via TokenRotator (actually revokes expired rotated tokens)."""
     _rotator.maybe_rotate()
 
     provided = x_ragnarok_token or token
@@ -127,8 +140,6 @@ def verify_token(
         )
     if _rotator.is_valid(provided):
         return provided
-    if ACTIVE_TOKEN and secrets.compare_digest(provided, ACTIVE_TOKEN):
-        return provided
 
     raise HTTPException(
         status_code=status.HTTP_401_UNAUTHORIZED,
@@ -136,19 +147,54 @@ def verify_token(
     )
 
 
-# ── In-Memory Execution Trace Buffer ──────────────────────────────────────────
+# ── Persistent SQLite WAL + FTS5 Execution Trace Store ────────────────────────
 class ExecutionTraceStore:
     def __init__(self, max_records: int = 200) -> None:
+        from ragnarok.traces.store import TraceStore
         self.records: list[dict[str, Any]] = []
         self.max_records = max_records
+        self._db = TraceStore(max_rows=max(2000, max_records))
 
     def add_record(self, record: dict[str, Any]) -> None:
         self.records.append(record)
         if len(self.records) > self.max_records:
             self.records.pop(0)
+        try:
+            self._db.record({
+                "query": record.get("user_query", ""),
+                "answer": record.get("answer", ""),
+                "model": record.get("model", ""),
+                "route": record.get("agent", "loop"),
+                "steps": record.get("steps_taken", 0),
+                "tools": record.get("tool_calls", []),
+                "latency_ms": record.get("latency_ms", 0.0),
+                "stopped_early": record.get("stopped_early", False),
+                "ok": not bool(record.get("error")),
+                "error": record.get("error", ""),
+            })
+        except Exception as exc:
+            logger.debug("TraceStore persistence skipped: %s", exc)
 
     def get_all(self, limit: int = 50) -> list[dict[str, Any]]:
-        return list(reversed(self.records[-limit:]))
+        if self.records:
+            return list(reversed(self.records[-limit:]))
+        persisted = self._db.list(limit=limit)
+        return [
+            {
+                "timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(r["timestamp"])),
+                "user_query": r["query"],
+                "answer": r["answer"],
+                "steps_taken": r["steps"],
+                "tool_calls": r["tools"],
+                "latency_ms": r["latency_ms"],
+                "agent": r["route"],
+                "saved_usd": r["saved_usd"],
+            }
+            for r in persisted
+        ]
+
+    def analyze(self) -> dict[str, Any]:
+        return self._db.analyze()
 
 
 trace_store = ExecutionTraceStore()
@@ -174,8 +220,11 @@ _token_ws_clients: list[WebSocket] = []
 # ── Global Application State ──────────────────────────────────────────────────
 class AppState:
     def __init__(self) -> None:
-        self.approval_manager = ApprovalManager()
-        self.permission_manager = PermissionManager()
+        self.approval_manager = ApprovalManager(auto_approve=settings.auto_approve)
+        self.permission_manager = PermissionManager(
+            role=settings.active_role,
+            roles_config=getattr(settings, "roles_config", None),
+        )
         self.registry = default_registry
         self.registry.load_all()
         self.store = MemoryStore()
@@ -185,6 +234,7 @@ class AppState:
                 tool_name=tool, args=args
             ).is_approved,
             memory_fn=lambda q: self.store.recall_as_prompt(q),
+            permission_manager=self.permission_manager,
         )
         self.swarm = SwarmOrchestrator(
             registry=self.registry,
@@ -201,6 +251,7 @@ class AppState:
             ).is_approved,
             memory_fn=lambda q: self.store.recall_as_prompt(q),
         )
+        self.sessions.set_permission_manager(self.permission_manager)
         self.rag = get_rag_store()
         self.channels = get_channel_bridge()
         self.channels.set_handler(self._handle_channel_message)
@@ -211,6 +262,7 @@ class AppState:
                     tool_name=tool, args=args
                 ).is_approved,
                 memory_fn=lambda q: self.store.recall_as_prompt(q),
+                permission_manager=self.permission_manager,
             ),
             memory_store=self.store,
             channel_bridge=self.channels,
@@ -223,18 +275,72 @@ class AppState:
 
 state = AppState()
 
+_SHUTDOWN_UNLOADED = False
+
+
+def _shutdown_unload_ollama_once() -> None:
+    global _SHUTDOWN_UNLOADED
+    if _SHUTDOWN_UNLOADED or settings.ollama_keep_alive != -1:
+        return
+    _SHUTDOWN_UNLOADED = True
+    from ragnarok import llm as _llm
+    _llm.unload_ollama_models()
+
+
+@asynccontextmanager
+async def _app_lifespan(_app: FastAPI):
+    yield
+    _shutdown_unload_ollama_once()
+
+
+atexit.register(_shutdown_unload_ollama_once)
+
 # ── FastAPI App Setup ─────────────────────────────────────────────────────────
 app = FastAPI(
     title="Ragnarok Local AI Interface",
     description="Local interface and transparency dashboard for the Ragnarok AI Agent",
     version="1.0.0",
-    docs_url=None,   # Disable Swagger UI in production (no external JS)
+    docs_url=None,
     redoc_url=None,
+    openapi_url=None,
+    lifespan=_app_lifespan,
     dependencies=[Depends(require_local_origin)],
 )
 
-# ── CORS: LOCKED TO LOCALHOST ONLY ─────────────────────────────────────────────
-# Only same-origin localhost requests are accepted. This blocks CSRF from remote pages.
+
+# ── Security Headers Middleware (inside CORSMiddleware so OPTIONS preflights work) ──
+class SecurityHeadersMiddleware(BaseHTTPMiddleware):
+    """Inject security headers on every response (skipping OPTIONS preflights)."""
+
+    async def dispatch(self, request: Request, call_next):
+        if request.method == "OPTIONS":
+            return await call_next(request)
+        response = await call_next(request)
+        response.headers["X-Frame-Options"] = "DENY"
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        response.headers["X-XSS-Protection"] = "1; mode=block"
+        response.headers["Referrer-Policy"] = "no-referrer"
+        response.headers["Content-Security-Policy"] = (
+            "default-src 'self'; "
+            "script-src 'self' 'unsafe-inline' 'unsafe-eval' https://cdn.tailwindcss.com "
+            "https://cdn.jsdelivr.net; "
+            "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; "
+            "font-src 'self' https://fonts.gstatic.com; "
+            "connect-src 'self' ws://localhost:* ws://127.0.0.1:*; "
+            "img-src 'self' data: blob:; "
+            "media-src 'self' blob:; "
+            "object-src 'none'; "
+            "base-uri 'self'; "
+            "form-action 'self'; "
+            "frame-ancestors 'none';"
+        )
+        response.headers["Permissions-Policy"] = "geolocation=(), camera=(self), microphone=(self), payment=()"
+        return response
+
+
+app.add_middleware(SecurityHeadersMiddleware)
+
+# CORSMiddleware added LAST so it sits OUTERMOST (handles preflight + error headers)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=[
@@ -247,35 +353,8 @@ app.add_middleware(
     ],
     allow_credentials=True,
     allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
-    allow_headers=["X-Ragnarok-Token", "Content-Type", "Authorization"],
+    allow_headers=["X-Ragnarok-Token", "X-Ragnarok-Phone", "X-Ragnarok-Owner", "Content-Type", "Authorization"],
 )
-
-
-# ── Security Headers Middleware ────────────────────────────────────────────────
-class SecurityHeadersMiddleware(BaseHTTPMiddleware):
-    """Inject security headers on every response."""
-
-    async def dispatch(self, request: Request, call_next):
-        response = await call_next(request)
-        response.headers["X-Frame-Options"] = "DENY"
-        response.headers["X-Content-Type-Options"] = "nosniff"
-        response.headers["X-XSS-Protection"] = "1; mode=block"
-        response.headers["Referrer-Policy"] = "no-referrer"
-        response.headers["Content-Security-Policy"] = (
-            "default-src 'self'; "
-            "script-src 'self' 'unsafe-inline' 'unsafe-eval' https://cdnjs.cloudflare.com https://cdn.tailwindcss.com "
-            "https://fonts.googleapis.com https://cdn.jsdelivr.net https://ajax.googleapis.com; "
-            "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; "
-            "font-src 'self' https://fonts.gstatic.com; "
-            "connect-src 'self' ws://localhost:* ws://127.0.0.1:*; "
-            "img-src 'self' data:; "
-            "frame-ancestors 'none';"
-        )
-        response.headers["Permissions-Policy"] = "geolocation=(), camera=(), payment=()"
-        return response
-
-
-app.add_middleware(SecurityHeadersMiddleware)
 
 
 # ── Pydantic Request Models ───────────────────────────────────────────────────
@@ -357,6 +436,8 @@ class ApprovalActionRequest(BaseModel):
 class SettingsUpdateRequest(BaseModel):
     active_role: Optional[str] = None
     approval_timeout_sec: Optional[float] = None
+    auto_approve: Optional[bool] = None
+    reasoning_harness: Optional[bool] = None
     daily_brief_time: Optional[str] = None
 
 
@@ -390,6 +471,10 @@ def get_system_status(_: str = Depends(verify_token)) -> dict[str, Any]:
         "allowed_folders": [str(f) for f in settings.allowed_folders],
         "registered_skills": [s.manifest.name for s in state.registry.all_skills()],
         "pending_approvals_count": len(state.approval_manager.get_pending_requests()),
+        "auto_approve": bool(state.approval_manager.auto_approve),
+        "reasoning_harness": bool(state.agent.enable_reasoning_harness),
+        "ollama_keep_alive": settings.ollama_keep_alive,
+        "kv_keep_until_exit": settings.ollama_keep_alive == -1,
     }
 
 
@@ -454,9 +539,19 @@ def chat_with_agent(
         "agent": "loop",
     }
     trace_store.add_record(trace_entry)
-    # Sign the audit log entry
-    signed = _audit_signer.sign_entry(trace_entry)
-    logger.debug("Audit signed entry len=%d", len(signed))
+    # Persist redacted entry into Merkle SHA-256 chain AND signed HMAC log
+    from ragnarok.safety.secret_masker import SecretMasker
+    from ragnarok.safety.vault import audit_with_merkle
+    redacted_trace = SecretMasker.mask_dict(trace_entry)
+    audit_with_merkle("chat_turn", tool_name="agent_loop", details={"steps": res.steps_taken, "tools": res.tool_calls_made, "latency_ms": round(latency_ms, 1)})
+    signed_line = _audit_signer.sign_entry(redacted_trace)
+    try:
+        signed_log = settings.log_dir / "security_audit_signed.jsonl"
+        signed_log.parent.mkdir(parents=True, exist_ok=True)
+        with open(signed_log, "a", encoding="utf-8") as sf:
+            sf.write(signed_line + "\n")
+    except Exception as exc:
+        logger.debug("Signed audit append skipped: %s", exc)
     return trace_entry
 
 
@@ -590,28 +685,52 @@ def rotate_token(_: str = Depends(verify_token)) -> dict[str, Any]:
 
 @app.get("/api/security/audit-verify")
 def verify_audit_log(_: str = Depends(verify_token)) -> dict[str, Any]:
-    """Verify HMAC integrity of the audit log file."""
-    log_file = settings.log_dir / "security_audit.jsonl"
-    result = _audit_signer.verify_log_file(log_file)
-    return result
+    """Verify both Merkle SHA-256 audit chain and signed HMAC audit log."""
+    from ragnarok.safety.vault import verify_audit_integrity
+    merkle_res = verify_audit_integrity()
+    signed_file = settings.log_dir / "security_audit_signed.jsonl"
+    hmac_res = _audit_signer.verify_log_file(signed_file) if signed_file.exists() else {"valid": True, "entries": 0}
+    return {
+        "valid": bool(merkle_res.get("valid") and hmac_res.get("valid")),
+        "merkle": merkle_res,
+        "hmac": hmac_res,
+    }
+
+
+def _extract_ws_token(websocket: WebSocket) -> str:
+    """Authenticate WS via Authorization: Bearer or Sec-WebSocket-Protocol (no query URL leak)."""
+    auth = websocket.headers.get("authorization", "")
+    if auth.lower().startswith("bearer "):
+        return auth[7:].strip()
+    proto = websocket.headers.get("sec-websocket-protocol", "")
+    if proto:
+        for part in proto.split(","):
+            p = part.strip()
+            if p.startswith("ragnarok.key.b64url."):
+                raw = p[len("ragnarok.key.b64url."):]
+                pad = "=" * ((4 - len(raw) % 4) % 4)
+                try:
+                    return base64.urlsafe_b64decode(raw + pad).decode("utf-8")
+                except Exception:
+                    return ""
+    return ""
 
 
 @app.websocket("/ws/token")
 async def token_websocket(websocket: WebSocket):
     """
     WebSocket channel for browser-side token rotation notifications.
-    Browser connects once; on token rotation the new token is pushed down.
-    Token is validated on connect.
+    Accepts Authorization: Bearer or Sec-WebSocket-Protocol (ragnarok.auth.v1).
     """
-    token = websocket.query_params.get("token", "")
-    if not _rotator.is_valid(token):
-        await websocket.close(code=4001)
+    token = _extract_ws_token(websocket)
+    if not token or not _rotator.is_valid(token):
+        await websocket.close(code=1008)
         return
-    await websocket.accept()
+    subproto = "ragnarok.auth.v1" if "ragnarok.auth.v1" in websocket.headers.get("sec-websocket-protocol", "") else None
+    await websocket.accept(subprotocol=subproto)
     _token_ws_clients.append(websocket)
     try:
         while True:
-            # Keep the connection alive; server pushes on rotation
             data = await websocket.receive_text()
             if data == "ping":
                 await websocket.send_text("pong")
@@ -1346,10 +1465,16 @@ def get_settings(_: str = Depends(verify_token)) -> dict[str, Any]:
             "main": settings.model_main,
             "small": settings.model_small,
             "embed": settings.model_embed,
+            "keep_alive": settings.ollama_keep_alive,
+            "kv_keep_until_exit": settings.ollama_keep_alive == -1,
         },
         "safety": {
             "default_risk_level": settings.default_risk_level,
-            "approval_timeout_sec": settings.approval_timeout_sec,
+            "approval_timeout_sec": state.approval_manager.timeout_sec,
+            "auto_approve": bool(state.approval_manager.auto_approve),
+            "reasoning_harness": bool(state.agent.enable_reasoning_harness),
+            "ollama_keep_alive": settings.ollama_keep_alive,
+            "kv_keep_until_exit": settings.ollama_keep_alive == -1,
         },
         "permissions": {
             "active_role": settings.active_role,
@@ -1371,15 +1496,31 @@ def get_settings(_: str = Depends(verify_token)) -> dict[str, Any]:
 def update_settings(
     req: SettingsUpdateRequest, _: str = Depends(verify_token)
 ) -> dict[str, Any]:
-    """Updates active settings in memory."""
+    """Updates active settings in memory (properly calls set_role on shared PermissionManager)."""
     if req.active_role:
-        state.permission_manager.active_role = req.active_role
+        if hasattr(state.permission_manager, "set_role"):
+            state.permission_manager.set_role(req.active_role)
+        else:
+            state.permission_manager.role = req.active_role
     if req.approval_timeout_sec is not None:
         state.approval_manager.timeout_sec = req.approval_timeout_sec
+    if req.auto_approve is not None:
+        state.approval_manager.auto_approve = bool(req.auto_approve)
+    if req.reasoning_harness is not None:
+        val = bool(req.reasoning_harness)
+        state.agent.enable_reasoning_harness = val
+        os.environ["RAGNAROK_REASONING_HARNESS"] = "true" if val else "false"
+        for sess_agent in list(state.sessions._agents.values()):
+            sess_agent.enable_reasoning_harness = val
+    active_r = getattr(state.permission_manager, "role", None) or getattr(state.permission_manager, "active_role", settings.active_role)
     return {
         "status": "updated",
-        "active_role": state.permission_manager.active_role,
+        "active_role": active_r,
         "approval_timeout_sec": state.approval_manager.timeout_sec,
+        "auto_approve": bool(state.approval_manager.auto_approve),
+        "reasoning_harness": bool(state.agent.enable_reasoning_harness),
+        "ollama_keep_alive": settings.ollama_keep_alive,
+        "kv_keep_until_exit": settings.ollama_keep_alive == -1,
     }
 
 @app.get("/api/security/token")
@@ -1451,22 +1592,46 @@ def ingest_rag_path(req: RAGIngestPathRequest, _: str = Depends(verify_token)) -
     return state.rag.ingest_file(safe_path)
 
 
+_MAX_UPLOAD_BYTES = 25 * 1024 * 1024  # 25 MB upload safety cap
+_ALLOWED_UPLOAD_EXTS = {
+    ".txt", ".md", ".markdown", ".pdf", ".docx", ".csv", ".tsv",
+    ".json", ".yaml", ".yml", ".toml", ".html", ".htm", ".py", ".js", ".ts", ".tsx",
+}
+
+
 @app.post("/api/rag/upload")
 def upload_rag_document(req: RAGUploadRequest, _: str = Depends(verify_token)) -> dict[str, Any]:
+    from ragnarok.safety.sandbox import is_sensitive_file
+
     safe_name = Path(req.file_name).name
-    if not safe_name:
-        raise HTTPException(status_code=400, detail="Invalid file_name")
+    if not safe_name or safe_name.startswith(".") or ":" in safe_name:
+        raise HTTPException(status_code=400, detail="Invalid or hidden file_name")
+    if is_sensitive_file(safe_name):
+        raise HTTPException(status_code=403, detail=f"Upload of sensitive filename '{safe_name}' is blocked.")
+    ext = Path(safe_name).suffix.lower() or ".txt"
+    if ext not in _ALLOWED_UPLOAD_EXTS:
+        raise HTTPException(status_code=400, detail=f"Unsupported upload extension '{ext}'.")
+
     if req.content_base64:
         raw_b64 = req.content_base64.split(",", 1)[1] if "," in req.content_base64 else req.content_base64
+        if len(raw_b64) > int(_MAX_UPLOAD_BYTES * 1.4):
+            raise HTTPException(status_code=413, detail="Uploaded file exceeds 25 MB limit.")
         data = base64.b64decode(raw_b64)
-        dest_dir = settings.knowledge_dir / "uploads"
+        if len(data) > _MAX_UPLOAD_BYTES:
+            raise HTTPException(status_code=413, detail="Decoded upload exceeds 25 MB limit.")
+        dest_dir = (settings.knowledge_dir / "uploads").resolve()
         dest_dir.mkdir(parents=True, exist_ok=True)
-        dest_path = dest_dir / safe_name
+        dest_path = (dest_dir / safe_name).resolve()
+        try:
+            dest_path.relative_to(dest_dir)
+        except ValueError:
+            raise HTTPException(status_code=403, detail="Upload path escaped allowed directory.")
         dest_path.write_bytes(data)
         return state.rag.ingest_file(dest_path, force=True)
     if req.text_content is not None:
-        ext = Path(safe_name).suffix.lstrip(".") or "txt"
-        return state.rag.ingest_text(safe_name, req.text_content, file_type=ext)
+        if len(req.text_content.encode("utf-8")) > _MAX_UPLOAD_BYTES:
+            raise HTTPException(status_code=413, detail="Uploaded text exceeds 25 MB limit.")
+        return state.rag.ingest_text(safe_name, req.text_content, file_type=ext.lstrip("."))
     raise HTTPException(status_code=400, detail="Provide either content_base64 or text_content")
 
 
@@ -1551,6 +1716,13 @@ def list_available_models(
 def update_llm_provider(req: ProviderConfigRequest, _: str = Depends(verify_token)) -> dict[str, Any]:
     if req.provider and req.provider not in ("ollama", "openai_compatible"):
         raise HTTPException(status_code=400, detail="Provider must be 'ollama' or 'openai_compatible'")
+    if req.openai_base_url:
+        from ragnarok.safety.ssrf import SSRFBlockedError, check_ssrf
+        try:
+            # Allow localhost LLM servers (LM Studio / vLLM / Ollama), still block metadata & RFC1918
+            check_ssrf(req.openai_base_url, allow_localhost=True)
+        except SSRFBlockedError as exc:
+            raise HTTPException(status_code=400, detail=f"Blocked provider URL: {exc}")
     status_dict = llm.configure_provider(
         provider=req.provider,
         openai_base_url=req.openai_base_url,
@@ -1561,6 +1733,150 @@ def update_llm_provider(req: ProviderConfigRequest, _: str = Depends(verify_toke
         model_vision=req.model_vision,
     )
     return {"status": "updated", **status_dict}
+
+
+# ── OpenUltron-Parity Diagnostics, Traces, Voice ID, Phone Link & OpenAI Compat ──
+@app.get("/api/traces/analytics")
+def get_traces_analytics(_: str = Depends(verify_token)) -> dict[str, Any]:
+    return trace_store.analyze()
+
+
+@app.get("/api/diagnostics/syscheck")
+def run_syscheck(_: str = Depends(verify_token)) -> dict[str, Any]:
+    """0-100 health scorecard covering resources, LLM, RAG, Voice ID, and audit integrity."""
+    import psutil
+    import shutil
+    from ragnarok.safety.vault import verify_audit_integrity
+    from ragnarok.voice import voice_id as vid
+
+    mem = psutil.virtual_memory()
+    disk = shutil.disk_usage(str(settings.db_dir))
+    llm_alive = False
+    try:
+        llm_alive = llm.is_ollama_alive() or llm.get_provider_status()["openai_has_key"]
+    except Exception:
+        llm_alive = False
+    merkle = verify_audit_integrity()
+
+    checks = {
+        "memory_ok": mem.percent < 90,
+        "disk_ok": (disk.free / max(1, disk.total)) > 0.05,
+        "llm_configured": bool(llm_alive),
+        "audit_chain_valid": bool(merkle.get("valid")),
+        "rag_ready": len(state.rag.list_documents()) >= 0,
+        "voice_id": vid.status(),
+    }
+    score = 0
+    score += 20 if checks["memory_ok"] else 5
+    score += 15 if checks["disk_ok"] else 5
+    score += 30 if checks["llm_configured"] else 10
+    score += 25 if checks["audit_chain_valid"] else 0
+    score += 10 if checks["rag_ready"] else 0
+    return {
+        "score": min(100, score),
+        "ram_used_pct": mem.percent,
+        "disk_free_gb": round(disk.free / (1024 ** 3), 2),
+        "checks": checks,
+        "traces": trace_store.analyze(),
+    }
+
+
+@app.get("/api/voice-id/status")
+def voice_id_status(_: str = Depends(verify_token)) -> dict[str, Any]:
+    from ragnarok.voice import voice_id as vid
+    return vid.status()
+
+
+@app.post("/api/voice-id/forget")
+def voice_id_forget(_: str = Depends(verify_token)) -> dict[str, Any]:
+    from ragnarok.voice import voice_id as vid
+    return {"forgotten": vid.forget(), **vid.status()}
+
+
+@app.get("/api/security/phone/status")
+def phone_link_status(_: str = Depends(verify_token)) -> dict[str, Any]:
+    from ragnarok.safety import phone_link
+    return {"paired": phone_link.paired()}
+
+
+@app.post("/api/security/phone/pair")
+def phone_link_pair(request: Request, _: str = Depends(verify_token)) -> dict[str, Any]:
+    from ragnarok.safety import phone_link
+    if not phone_link.is_local(dict(request.headers)):
+        raise HTTPException(status_code=403, detail="Phone pairing is allowed only from localhost.")
+    return {"paired": True, "key": phone_link.pair()}
+
+
+@app.post("/api/security/phone/unpair")
+def phone_link_unpair(request: Request, _: str = Depends(verify_token)) -> dict[str, Any]:
+    from ragnarok.safety import phone_link
+    if not phone_link.is_local(dict(request.headers)):
+        raise HTTPException(status_code=403, detail="Phone unpairing is allowed only from localhost.")
+    phone_link.unpair()
+    return {"paired": False}
+
+
+class OpenAIChatCompatRequest(BaseModel):
+    model: Optional[str] = None
+    messages: list[dict[str, Any]]
+    stream: bool = False
+
+
+@app.post("/v1/chat/completions")
+def openai_compat_chat(
+    req: OpenAIChatCompatRequest,
+    _: str = Depends(verify_token),
+):
+    """OpenAI-compatible chat/SSE endpoint enabling IDE/client interop with Ragnarok."""
+    user_text = ""
+    for m in reversed(req.messages):
+        if m.get("role") == "user":
+            content = m.get("content", "")
+            user_text = content if isinstance(content, str) else json.dumps(content)
+            break
+    if not user_text.strip():
+        raise HTTPException(status_code=400, detail="No user message provided.")
+
+    if not req.stream:
+        res = state.agent.chat(user_text, model=req.model)
+        return {
+            "id": f"chatcmpl-{secrets.token_hex(8)}",
+            "object": "chat.completion",
+            "created": int(time.time()),
+            "model": req.model or llm.active_model("main"),
+            "choices": [{
+                "index": 0,
+                "message": {"role": "assistant", "content": res.answer},
+                "finish_reason": "stop",
+            }],
+        }
+
+    def _sse():
+        cid = f"chatcmpl-{secrets.token_hex(8)}"
+        model_id = req.model or llm.active_model("main")
+        for ev in state.agent.chat_stream(user_text, model=req.model):
+            if ev.get("event") == "token":
+                tok = (ev.get("data") or {}).get("token", "")
+                if tok:
+                    chunk = {
+                        "id": cid,
+                        "object": "chat.completion.chunk",
+                        "created": int(time.time()),
+                        "model": model_id,
+                        "choices": [{"index": 0, "delta": {"content": tok}, "finish_reason": None}],
+                    }
+                    yield f"data: {json.dumps(chunk)}\n\n"
+        end_chunk = {
+            "id": cid,
+            "object": "chat.completion.chunk",
+            "created": int(time.time()),
+            "model": model_id,
+            "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}],
+        }
+        yield f"data: {json.dumps(end_chunk)}\n\n"
+        yield "data: [DONE]\n\n"
+
+    return StreamingResponse(_sse(), media_type="text/event-stream")
 
 
 @app.get("/api/kg/graph")

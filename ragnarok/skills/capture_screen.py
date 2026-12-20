@@ -97,40 +97,14 @@ def _describe_image(
     vision_model: str,
 ) -> str:
     """
-    Send image to Ollama vision model and return description.
+    Analyze image via Ragnarok's unified screen analyzer (NVIDIA NIM + local Ollama fallback).
     """
-    import httpx
-    from ragnarok.config import settings
+    from ragnarok.vision.screen_analyzer import analyze_screen_frame
 
-    b64_image = base64.b64encode(image_bytes).decode("ascii")
     prompt = question or "Describe what you see on this screen in detail."
-
-    payload = {
-        "model": vision_model,
-        "messages": [
-            {
-                "role": "user",
-                "content": prompt,
-                "images": [b64_image],
-            }
-        ],
-        "stream": False,
-        "options": {"temperature": 0.2},
-    }
-
-    try:
-        with httpx.Client(base_url=settings.ollama_url, timeout=120.0) as client:
-            r = client.post("/api/chat", json=payload)
-            r.raise_for_status()
-            data = r.json()
-            return data["message"]["content"]
-    except httpx.HTTPStatusError as exc:
-        if exc.response.status_code == 400 and "not found" in exc.response.text.lower():
-            return (
-                f"Vision model '{vision_model}' is not available in Ollama. "
-                f"Pull it with: ollama pull {vision_model}"
-            )
-        raise
+    model = (vision_model or "").strip() or "llava"
+    res = analyze_screen_frame(image_bytes=image_bytes, question=prompt, vision_model=model)
+    return str(res.get("answer") or "No vision description returned.")
 
 
 def run(args: dict) -> str:

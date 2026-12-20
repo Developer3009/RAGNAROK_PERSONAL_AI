@@ -21,7 +21,10 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
+import threading
 import time
+from collections import OrderedDict
 from dataclasses import dataclass, field
 from typing import Any, Generator
 from urllib.parse import urlparse
@@ -48,6 +51,7 @@ class ChatResult:
 class ToolCall:
     name: str
     arguments: dict[str, Any]
+    id: str = ""
 
 
 @dataclass
@@ -64,6 +68,80 @@ class ChatToolResult:
 
 
 # ── Internal helpers ──────────────────────────────────────────────────────────
+
+_LOADED_OLLAMA_MODELS: set[str] = set()
+_LOADED_MODELS_LOCK = threading.Lock()
+
+
+def ollama_keep_alive_value() -> int | str:
+    """Return configured Ollama keep_alive (`-1` keeps model & KV cache pinned while open)."""
+    return settings.ollama_keep_alive
+
+
+def _track_ollama_model(model: str) -> None:
+    if model:
+        with _LOADED_MODELS_LOCK:
+            _LOADED_OLLAMA_MODELS.add(model)
+
+
+def unload_ollama_models(models: list[str] | None = None) -> list[str]:
+    """
+    Ask Ollama to release pinned models/KV cache (`keep_alive=0`) when Ragnarok closes.
+    Best-effort with a short timeout so shutdown is never blocked.
+    """
+    if models is None:
+        with _LOADED_MODELS_LOCK:
+            targets = sorted(_LOADED_OLLAMA_MODELS)
+        if not targets and settings.model_main:
+            targets = [settings.model_main]
+    else:
+        targets = [m for m in models if m]
+
+    unloaded: list[str] = []
+    if not targets:
+        return unloaded
+    try:
+        with httpx.Client(base_url=settings.ollama_url, timeout=3.0) as client:
+            for model in targets:
+                try:
+                    resp = client.post(
+                        "/api/generate",
+                        json={"model": model, "prompt": "", "keep_alive": 0, "stream": False},
+                    )
+                    if resp.status_code == 200:
+                        unloaded.append(model)
+                except Exception as exc:
+                    logger.debug("KV unload skipped for '%s': %s", model, exc)
+    except Exception as exc:
+        logger.debug("Ollama unreachable during KV unload: %s", exc)
+    if unloaded:
+        with _LOADED_MODELS_LOCK:
+            for m in unloaded:
+                _LOADED_OLLAMA_MODELS.discard(m)
+        logger.info("Unloaded Ollama KV cache on shutdown: %s", ", ".join(unloaded))
+    return unloaded
+
+
+def get_ollama_kv_status() -> dict[str, Any]:
+    """Report keep_alive policy and currently loaded Ollama models (via /api/ps)."""
+    keep_alive = ollama_keep_alive_value()
+    with _LOADED_MODELS_LOCK:
+        tracked = sorted(_LOADED_OLLAMA_MODELS)
+    loaded: list[str] = []
+    try:
+        with httpx.Client(base_url=settings.ollama_url, timeout=1.5) as client:
+            r = client.get("/api/ps")
+            if r.status_code == 200:
+                loaded = [m.get("name", "") for m in r.json().get("models", []) if m.get("name")]
+    except Exception:
+        pass
+    return {
+        "keep_alive": keep_alive,
+        "keep_until_exit": keep_alive == -1,
+        "tracked_models": tracked,
+        "loaded_models": loaded or tracked,
+    }
+
 
 def _make_client() -> httpx.Client:
     return httpx.Client(
@@ -92,14 +170,42 @@ def _is_local_url(url: str) -> bool:
 
 
 def _sanitize_messages_for_remote(messages: list[dict[str, Any]], target_url: str) -> list[dict[str, Any]]:
-    """Mask potential secrets/PII before sending prompts to a non-local OpenAI-compatible host."""
+    """Mask secrets & PII in content, multipart lists, and tool_call arguments before remote egress."""
     if not settings.mask_pii_for_cloud or _is_local_url(target_url):
         return messages
     sanitized: list[dict[str, Any]] = []
     for msg in messages:
         copy = dict(msg)
-        if isinstance(copy.get("content"), str):
-            copy["content"] = SecretMasker.mask_text(copy["content"])
+        content = copy.get("content")
+        if isinstance(content, str):
+            copy["content"] = SecretMasker.mask_text(content, mask_pii=True)
+        elif isinstance(content, list):
+            new_parts = []
+            for part in content:
+                if isinstance(part, dict) and isinstance(part.get("text"), str):
+                    p_copy = dict(part)
+                    p_copy["text"] = SecretMasker.mask_text(part["text"], mask_pii=True)
+                    new_parts.append(p_copy)
+                else:
+                    new_parts.append(part)
+            copy["content"] = new_parts
+        if isinstance(copy.get("tool_calls"), list):
+            new_tcs = []
+            for tc in copy["tool_calls"]:
+                if isinstance(tc, dict):
+                    tc_copy = dict(tc)
+                    fn = tc_copy.get("function")
+                    if isinstance(fn, dict):
+                        fn_copy = dict(fn)
+                        if isinstance(fn_copy.get("arguments"), str):
+                            fn_copy["arguments"] = SecretMasker.mask_text(fn_copy["arguments"], mask_pii=True)
+                        elif isinstance(fn_copy.get("arguments"), dict):
+                            fn_copy["arguments"] = SecretMasker.mask_dict(fn_copy["arguments"], mask_pii=True)
+                        tc_copy["function"] = fn_copy
+                    new_tcs.append(tc_copy)
+                else:
+                    new_tcs.append(tc)
+            copy["tool_calls"] = new_tcs
         sanitized.append(copy)
     return sanitized
 
@@ -251,6 +357,7 @@ def route_intent_local(query: str) -> str | None:
                     "model": _local_router_model(),
                     "prompt": prompt,
                     "stream": False,
+                    "keep_alive": ollama_keep_alive_value(),
                     "options": {"temperature": 0.0, "num_predict": 8},
                 },
             )
@@ -301,17 +408,17 @@ def select_model_for_task(task: str = "", task_type: str | None = None) -> str:
 
 
 def active_model(tier: str = "main") -> str:
-    """Return the active model for a tier ('main'|'small'|'code'|'vision') honoring runtime overrides."""
+    """Return the active model for a tier ('main'|'small'|'code'|'vision') honoring per-tier overrides."""
     override = _RUNTIME_LLM_CONFIG.get(f"model_{tier}")
     if override:
         return override
     if tier == "small":
-        return _RUNTIME_LLM_CONFIG.get("model_main") or settings.model_small
+        return settings.model_small
     if tier == "code":
-        return _RUNTIME_LLM_CONFIG.get("model_main") or settings.model_code
+        return settings.model_code
     if tier == "vision":
         return settings.model_vision
-    return settings.model_main
+    return _RUNTIME_LLM_CONFIG.get("model_main") or settings.model_main
 
 
 def configure_provider(
@@ -421,10 +528,12 @@ def chat(
     if active_prov == "openai_compatible":
         return _openai_chat(full_messages, model=_model, temperature=temperature)
 
+    _track_ollama_model(_model)
     payload = {
         "model": _model,
         "messages": full_messages,
         "stream": False,
+        "keep_alive": ollama_keep_alive_value(),
         "options": {"temperature": temperature},
     }
 
@@ -440,8 +549,14 @@ def chat(
         data = _retry(_call, attempts=settings.ollama_retries, delay=settings.ollama_retry_delay)
     except RuntimeError:
         if settings.allow_cloud_fallback:
-            logger.warning("Ollama unreachable; falling back to OpenAI-compatible provider")
-            return _openai_chat(full_messages, model=_model, temperature=temperature)
+            # Never send a local Ollama tag (e.g. 'gemma3:4b') to an OpenAI-compatible cloud endpoint
+            fb_model = _RUNTIME_LLM_CONFIG.get("model_main") or os.environ.get("RAGNAROK_FALLBACK_CLOUD_MODEL") or (
+                NVIDIA_TASK_MODELS["summarize"]
+                if "nvidia" in ((_RUNTIME_LLM_CONFIG["openai_base_url"] or settings.openai_base_url or "").lower())
+                else "gpt-4o-mini"
+            )
+            logger.warning("Ollama unreachable; falling back to cloud model '%s'", fb_model)
+            return _openai_chat(full_messages, model=fb_model, temperature=temperature)
         raise
 
     latency_ms = (time.perf_counter() - t0) * 1000
@@ -544,28 +659,38 @@ def audio_chat(
     }
 
 
-_EMBED_CACHE: dict[tuple[str, str], list[float]] = {}
+_EMBED_CACHE: OrderedDict[tuple[str, str], list[float]] = OrderedDict()
+_EMBED_CACHE_MAX = 1024
+_EMBED_LOCK = threading.Lock()
 _EMBED_CIRCUIT_UNTIL: float = 0.0
 _EMBED_CIRCUIT_COOLDOWN_SEC: float = 120.0
 
+
+def _embed_cache_get(key: tuple[str, str]) -> list[float] | None:
+    with _EMBED_LOCK:
+        val = _EMBED_CACHE.get(key)
+        if val is not None:
+            _EMBED_CACHE.move_to_end(key)
+        return val
+
+
+def _embed_cache_put(key: tuple[str, str], vec: list[float]) -> None:
+    with _EMBED_LOCK:
+        _EMBED_CACHE[key] = vec
+        _EMBED_CACHE.move_to_end(key)
+        while len(_EMBED_CACHE) > _EMBED_CACHE_MAX:
+            _EMBED_CACHE.popitem(last=False)
+
+
 def embed(text: str, model: str | None = None, provider: str | None = None) -> list[float]:
-    """
-    Return an embedding vector for `text`.
-
-    Args:
-        text:     Input text to embed.
-        model:    Override embedding model (defaults to config embed model).
-        provider: Optional backend override ('ollama' | 'openai_compatible').
-
-    Returns:
-        List[float] embedding vector.
-    """
+    """Return an embedding vector for `text` with LRU cache and circuit breaker."""
     global _EMBED_CIRCUIT_UNTIL
     _model = model or settings.model_embed
     active_prov = _active_provider(provider)
     cache_key = (f"{active_prov}:{_model}", text)
-    if cache_key in _EMBED_CACHE:
-        return _EMBED_CACHE[cache_key]
+    cached = _embed_cache_get(cache_key)
+    if cached is not None:
+        return cached
     if time.time() < _EMBED_CIRCUIT_UNTIL:
         raise RuntimeError("Embedding endpoint temporarily degraded; skipping to fast FTS5 fallback")
 
@@ -579,18 +704,20 @@ def embed(text: str, model: str | None = None, provider: str | None = None) -> l
         oa_payload: dict[str, Any] = {"model": _model, "input": text}
         if "nvidia" in (base_url or "").lower():
             oa_payload["input_type"] = "query"
+
         def _oa_call():
             with _make_openai_client(base_url, api_key) as client:
                 r = client.post("/embeddings", json=oa_payload, timeout=8.0)
                 r.raise_for_status()
                 return r.json()
+
         try:
             data = _retry(_oa_call, attempts=2, delay=0.5)
         except Exception:
             _EMBED_CIRCUIT_UNTIL = time.time() + _EMBED_CIRCUIT_COOLDOWN_SEC
             raise
         vector = data["data"][0]["embedding"]
-        _EMBED_CACHE[cache_key] = vector
+        _embed_cache_put(cache_key, vector)
         return vector
 
     def _call():
@@ -599,11 +726,15 @@ def embed(text: str, model: str | None = None, provider: str | None = None) -> l
             r.raise_for_status()
             return r.json()
 
-    data = _retry(_call, attempts=settings.ollama_retries, delay=settings.ollama_retry_delay)
+    try:
+        data = _retry(_call, attempts=settings.ollama_retries, delay=settings.ollama_retry_delay)
+    except Exception:
+        _EMBED_CIRCUIT_UNTIL = time.time() + _EMBED_CIRCUIT_COOLDOWN_SEC
+        raise
     latency_ms = (time.perf_counter() - t0) * 1000
 
     vector: list[float] = data["embeddings"][0]
-    _EMBED_CACHE[cache_key] = vector
+    _embed_cache_put(cache_key, vector)
     logger.info(
         "embed model=%s dims=%d latency_ms=%.1f",
         _model, len(vector), latency_ms,
@@ -644,11 +775,13 @@ def chat_with_tools(
     if active_prov == "openai_compatible":
         return _openai_chat_with_tools(full_messages, tools=tools, model=_model, temperature=temperature)
 
+    _track_ollama_model(_model)
     payload = {
         "model": _model,
         "messages": full_messages,
         "tools": tools,
         "stream": False,
+        "keep_alive": ollama_keep_alive_value(),
         "options": {"temperature": temperature},
     }
 
@@ -711,44 +844,34 @@ def chat_with_tools(
     final_content = msg.get("content") or None
 
     parsed_calls: list[ToolCall] = []
-    for tc in tool_calls_raw:
+    for idx, tc in enumerate(tool_calls_raw):
         fn = tc.get("function", {})
-        name = fn.get("name", "")
+        name = str(fn.get("name", "")).strip()
         args_raw = fn.get("arguments", {})
-        # arguments may be a string (JSON) or already a dict
+        # Drop degenerate Qwen3 /think or /no_think-only string payloads
         if isinstance(args_raw, str):
-            try:
-                args_raw = json.loads(args_raw)
-            except json.JSONDecodeError:
+            stripped_args = args_raw.strip()
+            if stripped_args in ("/think", "/no_think"):
                 args_raw = {}
-        parsed_calls.append(ToolCall(name=name, arguments=args_raw))
+            else:
+                try:
+                    args_raw = json.loads(stripped_args)
+                except json.JSONDecodeError:
+                    args_raw = {}
+        if name:
+            parsed_calls.append(
+                ToolCall(
+                    name=name,
+                    arguments=args_raw if isinstance(args_raw, dict) else {},
+                    id=str(tc.get("id") or f"call_{idx}"),
+                )
+            )
 
-    # If native tool_calls is empty, inspect final_content for text-formatted JSON tool calls
+    # If native tool_calls is empty, use strict balanced JSON / XML envelope parser
     if not parsed_calls and final_content:
-        import re
-        candidates = []
-        # 1. Extract markdown code blocks
-        code_blocks = re.findall(r'```(?:json)?\s*(\{[\s\S]*?\})\s*```', final_content, re.DOTALL)
-        candidates.extend(code_blocks)
-        # 2. Extract balanced or general json-like objects
-        raw_blocks = re.findall(r'(\{(?:[^{}]|(?:\{[^{}]*\}))*\})', final_content, re.DOTALL)
-        candidates.extend(raw_blocks)
-        for cand in candidates:
-            try:
-                obj = json.loads(cand)
-                if isinstance(obj, dict) and "name" in obj:
-                    t_name = str(obj["name"]).strip()
-                    t_args = obj.get("arguments", {})
-                    if isinstance(t_args, str):
-                        try:
-                            t_args = json.loads(t_args)
-                        except Exception:
-                            t_args = {}
-                    parsed_calls.append(ToolCall(name=t_name, arguments=t_args if isinstance(t_args, dict) else {}))
-                    final_content = None
-                    break
-            except Exception:
-                continue
+        parsed_calls, final_content = _parse_text_tool_calls(final_content, allowed_names={
+            (t.get("function") or {}).get("name", "") for t in (tools or [])
+        } or None)
 
     result = ChatToolResult(
         tool_calls=parsed_calls,
@@ -803,28 +926,110 @@ def _inject_prompt_guided_tools(full_messages: list[dict[str, Any]], tools: list
     return cleaned_msgs
 
 
-def _parse_text_tool_calls(final_content: str | None) -> tuple[list[ToolCall], str | None]:
-    """Extract JSON-formatted tool calls from text when a model didn't emit structured tool_calls."""
+def _extract_balanced_json_objects(text: str) -> list[str]:
+    """Extract top-level balanced JSON `{...}` slices handling arbitrary nesting & strings."""
+    objs: list[str] = []
+    depth = 0
+    start = -1
+    in_str = False
+    esc = False
+    for i, ch in enumerate(text):
+        if in_str:
+            if esc:
+                esc = False
+            elif ch == "\\":
+                esc = True
+            elif ch == '"':
+                in_str = False
+            continue
+        if ch == '"':
+            in_str = True
+        elif ch == "{":
+            if depth == 0:
+                start = i
+            depth += 1
+        elif ch == "}" and depth > 0:
+            depth -= 1
+            if depth == 0 and start != -1:
+                objs.append(text[start : i + 1])
+                start = -1
+    return objs
+
+
+_XML_FUNC_RE = re.compile(
+    r"<function=([A-Za-z0-9_.-]+)>([\s\S]*?)</function>", re.IGNORECASE
+)
+_XML_PARAM_RE = re.compile(
+    r"<parameter=([A-Za-z0-9_.-]+)>([\s\S]*?)</parameter>", re.IGNORECASE
+)
+
+
+def _reject_json_constant(token: str) -> Any:
+    raise ValueError(f"Disallowed JSON constant: {token}")
+
+
+def _parse_text_tool_calls(
+    final_content: str | None,
+    allowed_names: set[str] | None = None,
+) -> tuple[list[ToolCall], str | None]:
+    """
+    Strict envelope parser for text-formatted tool calls (OpenUltron parity):
+      1. XML <function=name><parameter=k>v</parameter></function>
+      2. Fenced ```json {...} ``` or balanced top-level JSON objects with
+         strict {"name": ..., "arguments": {...}} envelope (rejects plain JSON prose).
+    """
     if not final_content:
         return [], final_content
-    import re
+
+    # 1. XML tool-call syntax emitted by some open-weights models
+    xml_matches = list(_XML_FUNC_RE.finditer(final_content))
+    if xml_matches:
+        calls: list[ToolCall] = []
+        for idx, m in enumerate(xml_matches):
+            t_name = m.group(1).strip()
+            if allowed_names and t_name not in allowed_names:
+                continue
+            params: dict[str, Any] = {}
+            for pm in _XML_PARAM_RE.finditer(m.group(2)):
+                k = pm.group(1).strip()
+                raw_v = pm.group(2).strip()
+                try:
+                    params[k] = json.loads(raw_v, parse_constant=_reject_json_constant)
+                except Exception:
+                    params[k] = raw_v
+            calls.append(ToolCall(name=t_name, arguments=params, id=f"xml_{idx}"))
+        if calls:
+            return calls, None
+
+    # 2. Strict JSON envelopes (code blocks first, then balanced braces)
     candidates: list[str] = []
-    candidates.extend(re.findall(r'```(?:json)?\s*(\{[\s\S]*?\})\s*```', final_content, re.DOTALL))
-    candidates.extend(re.findall(r'(\{(?:[^{}]|(?:\{[^{}]*\}))*\})', final_content, re.DOTALL))
+    candidates.extend(re.findall(r"```(?:json)?\s*(\{[\s\S]*?\})\s*```", final_content, re.DOTALL))
+    # Mask non-json prose fences before raw balanced scan
+    masked = re.sub(r"```(?!json\b)[a-zA-Z0-9_+-]*\n[\s\S]*?```", "", final_content)
+    candidates.extend(_extract_balanced_json_objects(masked))
+
     for cand in candidates:
         try:
-            obj = json.loads(cand)
-            if isinstance(obj, dict) and "name" in obj:
-                t_name = str(obj["name"]).strip()
-                t_args = obj.get("arguments", {})
-                if isinstance(t_args, str):
-                    try:
-                        t_args = json.loads(t_args)
-                    except Exception:
-                        t_args = {}
-                return [ToolCall(name=t_name, arguments=t_args if isinstance(t_args, dict) else {})], None
+            obj = json.loads(cand, parse_constant=_reject_json_constant)
         except Exception:
             continue
+        if not isinstance(obj, dict) or "name" not in obj or "arguments" not in obj:
+            continue
+        if not set(obj.keys()).issubset({"name", "arguments", "id", "type"}):
+            continue
+        t_name = str(obj["name"]).strip()
+        if not t_name or (allowed_names and t_name not in allowed_names):
+            continue
+        t_args = obj.get("arguments", {})
+        if isinstance(t_args, str):
+            try:
+                t_args = json.loads(t_args, parse_constant=_reject_json_constant)
+            except Exception:
+                continue
+        if not isinstance(t_args, dict):
+            continue
+        return [ToolCall(name=t_name, arguments=t_args, id=str(obj.get("id") or "txt_0"))], None
+
     return [], final_content
 
 
@@ -872,19 +1077,32 @@ def _openai_chat_with_tools(
     choice = (data.get("choices") or [{}])[0]
     msg = choice.get("message", {})
     parsed_calls: list[ToolCall] = []
-    for tc in msg.get("tool_calls") or []:
+    for idx, tc in enumerate(msg.get("tool_calls") or []):
         fn = tc.get("function", {})
         args_raw = fn.get("arguments", {})
         if isinstance(args_raw, str):
-            try:
-                args_raw = json.loads(args_raw)
-            except json.JSONDecodeError:
+            if args_raw.strip() in ("/think", "/no_think"):
                 args_raw = {}
-        parsed_calls.append(ToolCall(name=fn.get("name", ""), arguments=args_raw if isinstance(args_raw, dict) else {}))
+            else:
+                try:
+                    args_raw = json.loads(args_raw)
+                except json.JSONDecodeError:
+                    args_raw = {}
+        name = str(fn.get("name", "")).strip()
+        if name:
+            parsed_calls.append(
+                ToolCall(
+                    name=name,
+                    arguments=args_raw if isinstance(args_raw, dict) else {},
+                    id=str(tc.get("id") or f"call_{idx}"),
+                )
+            )
 
     final_content = msg.get("content") or None
     if not parsed_calls and final_content:
-        parsed_calls, final_content = _parse_text_tool_calls(final_content)
+        parsed_calls, final_content = _parse_text_tool_calls(final_content, allowed_names={
+            (t.get("function") or {}).get("name", "") for t in (tools or [])
+        } or None)
 
     usage = data.get("usage", {})
     return ChatToolResult(
@@ -904,7 +1122,8 @@ def stream_chat(
     provider: str | None = None,
 ) -> Generator[str, None, None]:
     """
-    Yield response tokens as they arrive (streaming mode) for Ollama or OpenAI-compatible backends.
+    Yield response tokens as they arrive with JSONDecodeError resilience and
+    non-splicing cloud fallback (never switches models mid-stream once tokens were emitted).
     """
     _model = model or active_model("main")
     full_messages: list[dict] = []
@@ -912,49 +1131,72 @@ def stream_chat(
         full_messages.append({"role": "system", "content": system})
     full_messages.extend(messages)
 
+    sent_any = False
     if _active_provider(provider) == "openai_compatible":
         base_url = _RUNTIME_LLM_CONFIG["openai_base_url"] or settings.openai_base_url
         api_key = _RUNTIME_LLM_CONFIG["openai_api_key"] or settings.openai_api_key
         safe_messages = _sanitize_messages_for_remote(full_messages, base_url)
-        payload = {
+        payload: dict[str, Any] = {
             "model": _model,
             "messages": safe_messages,
             "temperature": temperature,
             "stream": True,
         }
-        with _make_openai_client(base_url, api_key) as client:
-            with client.stream("POST", "/chat/completions", json=payload) as resp:
-                resp.raise_for_status()
-                for line in resp.iter_lines():
-                    if not line or not line.startswith("data:"):
-                        continue
-                    data_str = line[5:].strip()
-                    if data_str == "[DONE]":
-                        break
-                    chunk = json.loads(data_str)
-                    delta = ((chunk.get("choices") or [{}])[0]).get("delta", {})
-                    token = delta.get("content", "")
-                    if token:
-                        yield token
-        return
+        try:
+            with _make_openai_client(base_url, api_key) as client:
+                with client.stream(
+                    "POST", "/chat/completions", json=payload,
+                    timeout=httpx.Timeout(60.0, read=20.0),
+                ) as resp:
+                    resp.raise_for_status()
+                    for line in resp.iter_lines():
+                        if not line or not line.startswith("data:"):
+                            continue
+                        data_str = line[5:].strip()
+                        if data_str == "[DONE]":
+                            break
+                        try:
+                            chunk = json.loads(data_str)
+                        except json.JSONDecodeError:
+                            continue
+                        delta = ((chunk.get("choices") or [{}])[0]).get("delta", {})
+                        token = delta.get("content", "")
+                        if token:
+                            sent_any = True
+                            yield token
+            return
+        except Exception as exc:
+            if sent_any:
+                raise
+            logger.warning("OpenAI-compatible stream failed before output (%s); falling back to Ollama", exc)
 
+    _stream_model = _model if _active_provider(provider) != "openai_compatible" else settings.model_main
+    _track_ollama_model(_stream_model)
     payload = {
-        "model": _model,
+        "model": _stream_model,
         "messages": full_messages,
         "stream": True,
+        "keep_alive": ollama_keep_alive_value(),
         "options": {"temperature": temperature},
     }
 
-    with httpx.Client(base_url=settings.ollama_url, timeout=settings.ollama_timeout) as client:
+    with httpx.Client(
+        base_url=settings.ollama_url,
+        timeout=httpx.Timeout(settings.ollama_timeout, read=30.0),
+    ) as client:
         with client.stream("POST", "/api/chat", json=payload) as resp:
             resp.raise_for_status()
             for line in resp.iter_lines():
                 if not line:
                     continue
-                chunk = json.loads(line)
+                try:
+                    chunk = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
                 if not chunk.get("done"):
                     token = chunk.get("message", {}).get("content", "")
                     if token:
+                        sent_any = True
                         yield token
 
 

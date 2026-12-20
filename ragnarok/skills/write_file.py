@@ -58,10 +58,9 @@ def run(args: dict) -> str:
     except SandboxViolation as exc:
         return f"Error: {exc}"
 
-    # ── Validate parent directory is inside sandbox ────────────────────────────
-    target = Path(path).resolve()
+    # ── Validate full target path (not just parent) against sandbox & policy ──
     try:
-        sandbox.validate(target.parent)
+        target = sandbox.validate(path)
     except SandboxViolation as exc:
         return f"Error: {exc}"
 

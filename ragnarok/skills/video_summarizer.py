@@ -100,6 +100,8 @@ def run(args: dict[str, Any]) -> str:
         p = Path(file_path).expanduser()
         if not p.exists() or not p.is_file():
             return f"ERROR: Media file not found: {file_path}"
+        if p.stat().st_size > 250 * 1024 * 1024:
+            return f"ERROR: Media file exceeds 250 MB safety cap: {file_path}"
         out = summarize_media_bytes(p.read_bytes(), prompt=prompt, model_size=model_size)
         if out["status"] != "success":
             return out["summary"]
@@ -114,7 +116,10 @@ def run(args: dict[str, Any]) -> str:
     from ragnarok.skills import voice_listen
 
     transcript = voice_listen.run({"duration_sec": record_seconds, "model_size": model_size}).strip()
-    if not transcript or transcript.startswith(("ERROR:", "[No speech", "Speech-to-text unavailable")):
+    if not transcript or transcript.startswith((
+        "ERROR:", "Error:", "Audio recording failed:", "Transcription failed:",
+        "[No speech", "Speech-to-text unavailable",
+    )):
         return transcript or "[No speech detected during recording]"
 
     focus = prompt or "Summarize the spoken recording with key points and action items."

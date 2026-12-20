@@ -6,17 +6,17 @@ System Tray & Global Hotkey Companion Launcher for Ragnarok.
 Provides an always-accessible OS presence:
   - System tray icon (via `pystray` + `Pillow` if installed)
   - Global hotkey listener (via `pynput` if installed, configured via [desktop].hotkey)
-  - Quick-open Web UI dashboard, clipboard-to-Ragnarok send, and headless status check
-
-Run directly:
-    python -m ragnarok.desktop.tray --port 8000
-    python -m ragnarok.desktop.tray --check
+  - Standalone app-window launch (pywebview -> Chrome/Edge --app= -> default browser)
+  - Live Auto-Approve toggle from the tray menu
+  - Quick clipboard-to-Ragnarok send and headless status check
 """
 
 from __future__ import annotations
 
 import argparse
 import logging
+import shutil
+import subprocess
 import webbrowser
 from typing import Any
 
@@ -27,8 +27,17 @@ from ragnarok.config import settings
 logger = logging.getLogger(__name__)
 
 
+def find_chromium_app_browser() -> str | None:
+    """Locate a Chromium-based browser supporting frameless `--app=<url>` window mode."""
+    for exe in ("google-chrome", "chromium", "chromium-browser", "microsoft-edge", "brave-browser"):
+        found = shutil.which(exe)
+        if found:
+            return found
+    return None
+
+
 class DesktopCompanion:
-    """Manages system tray icon, global hotkey, and local UI communication."""
+    """Manages system tray icon, global hotkey, standalone window, and local UI communication."""
 
     def __init__(self, base_url: str = "http://127.0.0.1:8000") -> None:
         self.base_url = base_url.rstrip("/")
@@ -36,19 +45,60 @@ class DesktopCompanion:
         self._tray_icon: Any = None
         self._hotkey_listener: Any = None
 
-    def open_dashboard(self) -> None:
-        """Open the Ragnarok Web UI with auto-fetched local session token."""
-        url = f"{self.base_url}/"
+    def _fetch_token(self) -> str | None:
         try:
             with httpx.Client(timeout=3.0) as client:
                 r = client.get(f"{self.base_url}/api/security/token")
                 if r.status_code == 200:
-                    tok = r.json().get("token")
-                    if tok:
-                        url = f"{self.base_url}/?token={tok}"
+                    return r.json().get("token")
         except Exception:
             pass
+        return None
+
+    def dashboard_url(self) -> str:
+        tok = self._fetch_token()
+        return f"{self.base_url}/#token={tok}" if tok else f"{self.base_url}/"
+
+    def open_dashboard(self, *, app_mode: bool = True) -> str:
+        """Open Ragnarok as a standalone app window (Chrome/Edge --app= fallback to browser)."""
+        url = self.dashboard_url()
+        if app_mode:
+            chrome = find_chromium_app_browser()
+            if chrome:
+                try:
+                    subprocess.Popen(
+                        [chrome, f"--app={url}", "--window-size=1280,820"],
+                        shell=False,
+                        start_new_session=True,
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                    )
+                    return "app_window"
+                except Exception as exc:
+                    logger.debug("Chromium --app launch failed (%s); falling back to browser", exc)
         webbrowser.open(url)
+        return "browser"
+
+    def toggle_auto_approve(self) -> bool | None:
+        """Flip the running server's system-level auto_approve switch."""
+        tok = self._fetch_token()
+        if not tok:
+            return None
+        try:
+            with httpx.Client(timeout=5.0) as client:
+                cur_res = client.get(f"{self.base_url}/api/settings", headers={"X-Ragnarok-Token": tok})
+                cur_res.raise_for_status()
+                cur = bool((cur_res.json().get("safety") or {}).get("auto_approve", False))
+                upd = client.post(
+                    f"{self.base_url}/api/settings",
+                    headers={"X-Ragnarok-Token": tok},
+                    json={"auto_approve": not cur},
+                )
+                upd.raise_for_status()
+                return bool(upd.json().get("auto_approve", not cur))
+        except Exception as exc:
+            logger.warning("Failed to toggle auto_approve from tray: %s", exc)
+            return None
 
     def send_clipboard_prompt(self, text: str) -> dict[str, Any]:
         """Send a quick clipboard or hotkey prompt to the local Ragnarok server."""
@@ -65,20 +115,16 @@ class DesktopCompanion:
             return res.json()
 
     def capabilities(self) -> dict[str, bool]:
-        """Report which optional desktop GUI/hotkey libraries are available."""
-        has_tray = False
-        has_hotkey = False
-        try:
-            import pystray  # noqa: F401
-            has_tray = True
-        except ImportError:
-            pass
-        try:
-            import pynput  # noqa: F401
-            has_hotkey = True
-        except ImportError:
-            pass
-        return {"pystray": has_tray, "pynput": has_hotkey}
+        """Report which optional desktop GUI/hotkey/window libraries are available."""
+        caps = {"pystray": False, "pynput": False, "pywebview": False, "chromium_app": False}
+        for key, mod in (("pystray", "pystray"), ("pynput", "pynput"), ("pywebview", "webview")):
+            try:
+                __import__(mod)
+                caps[key] = True
+            except ImportError:
+                pass
+        caps["chromium_app"] = find_chromium_app_browser() is not None
+        return caps
 
     def start(self) -> None:
         """Start hotkey listener (if pynput installed) and tray icon (if pystray installed)."""
@@ -86,7 +132,7 @@ class DesktopCompanion:
         if caps["pynput"]:
             from pynput import keyboard
             self._hotkey_listener = keyboard.GlobalHotKeys({
-                self.hotkey: self.open_dashboard,
+                self.hotkey: lambda: self.open_dashboard(app_mode=True),
             })
             self._hotkey_listener.start()
             logger.info("Global hotkey registered: %s", self.hotkey)
@@ -101,14 +147,16 @@ class DesktopCompanion:
             draw.ellipse([24, 24, 40, 40], fill=(0, 240, 255))
 
             menu = pystray.Menu(
-                pystray.MenuItem("Open Ragnarok Studio", lambda *_: self.open_dashboard()),
+                pystray.MenuItem("Open Ragnarok App", lambda *_: self.open_dashboard(app_mode=True)),
+                pystray.MenuItem("Toggle Auto-Approve", lambda *_: self.toggle_auto_approve()),
+                pystray.MenuItem("Open in Browser", lambda *_: self.open_dashboard(app_mode=False)),
                 pystray.MenuItem("Quit Tray", lambda icon, *_: icon.stop()),
             )
             self._tray_icon = pystray.Icon("ragnarok", img, "Ragnarok AI", menu)
             self._tray_icon.run()
         else:
-            logger.info("pystray not installed — opening dashboard directly at %s", self.base_url)
-            self.open_dashboard()
+            logger.info("pystray not installed — opening standalone app window for %s", self.base_url)
+            self.open_dashboard(app_mode=True)
 
 
 def main() -> None:

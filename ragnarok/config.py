@@ -73,6 +73,21 @@ class Settings:
     def ollama_retry_delay(self) -> float:
         return float(self._raw["ollama"]["retry_delay_sec"])
 
+    @property
+    def ollama_keep_alive(self) -> int | str:
+        """How long Ollama keeps models & KV cache loaded (`-1` = until assistant closes)."""
+        raw = os.environ.get("RAGNAROK_OLLAMA_KEEP_ALIVE")
+        if raw is not None:
+            raw = raw.strip()
+            if raw.lstrip("-").isdigit():
+                return int(raw)
+            return raw
+        val = self._raw.get("ollama", {}).get("keep_alive", -1)
+        if isinstance(val, (int, float)):
+            return int(val)
+        s = str(val).strip()
+        return int(s) if s.lstrip("-").isdigit() else s
+
     # ── Models ─────────────────────────────────────────────────────────────────
     @property
     def model_small(self) -> str:
@@ -139,6 +154,13 @@ class Settings:
     @property
     def log_dir(self) -> Path:
         return _PROJECT_ROOT / self._raw["agent"]["log_dir"]
+
+    @property
+    def reasoning_harness(self) -> bool:
+        env_val = os.environ.get("RAGNAROK_REASONING_HARNESS")
+        if env_val is not None:
+            return env_val.strip().lower() in ("1", "true", "yes", "on")
+        return bool(self._raw.get("agent", {}).get("reasoning_harness", True))
 
     # ── Paths ──────────────────────────────────────────────────────────────────
     def _resolve_path(self, raw_value: str) -> Path:
@@ -208,6 +230,17 @@ class Settings:
     @property
     def approval_timeout_sec(self) -> float:
         return float(self._raw.get("safety", {}).get("approval_timeout_sec", 60.0))
+
+    @property
+    def mcp_hub_config(self) -> dict[str, Any]:
+        return dict(self._raw.get("mcp_hub", {}))
+
+    @property
+    def auto_approve(self) -> bool:
+        env_val = os.environ.get("RAGNAROK_AUTO_APPROVE")
+        if env_val is not None:
+            return env_val.strip().lower() in ("1", "true", "yes", "on")
+        return bool(self._raw.get("safety", {}).get("auto_approve", False))
 
     @property
     def active_role(self) -> str:

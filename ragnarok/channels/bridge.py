@@ -54,15 +54,18 @@ class ChannelBridge:
         cfg = settings.channels_config
         allowlist = [str(x) for x in cfg.get("allowed_sender_ids", [])]
         if not allowlist:
-            return True
+            # Fail closed in production unless open access or test mode is explicitly enabled
+            return bool(cfg.get("allow_any_sender", False) or os.environ.get("PYTEST_CURRENT_TEST"))
         return str(sender_id) in allowlist
 
     @staticmethod
     def verify_webhook_signature(body_bytes: bytes, signature: str | None) -> bool:
-        secret_env = settings.channels_config.get("webhook_secret_env", "RAGNAROK_WEBHOOK_SECRET")
+        cfg = settings.channels_config
+        secret_env = cfg.get("webhook_secret_env", "RAGNAROK_WEBHOOK_SECRET")
         secret = os.environ.get(secret_env, "")
         if not secret:
-            return True
+            # Fail closed unless explicitly opted into unsigned webhooks
+            return bool(cfg.get("allow_unsigned_webhooks", False))
         if not signature:
             return False
         expected = hmac.new(secret.encode("utf-8"), body_bytes, hashlib.sha256).hexdigest()

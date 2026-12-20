@@ -112,22 +112,54 @@ class MCPServer:
 
 class MCPStdioClient:
     """
-    Minimal MCP client communicating with a server over stdio (JSON-RPC 2.0).
-    Implements: initialize, tools/list, tools/call.
+    Thread-safe MCP stdio client (JSON-RPC 2.0, OpenUltron transport parity):
+      - Background stdout reader thread + queue (prevents blocking readline hangs)
+      - Background stderr drain thread (prevents subprocess pipe deadlocks)
+      - threading.RLock serializing request/response ID correlation
+      - Wall-clock deadline timeout enforcement
     """
 
-    def __init__(self, command: list[str], env: dict[str, str] | None = None) -> None:
+    def __init__(self, command: list[str], env: dict[str, str] | None = None, timeout_sec: float = 30.0) -> None:
+        import queue
+        import threading
         self._command = command
         self._env = {**os.environ, **(env or {})}
+        self._timeout_sec = timeout_sec
         self._proc: subprocess.Popen | None = None
         self._request_id = 0
+        self._lock = threading.RLock()
+        self._stdout_q: queue.Queue[str | None] = queue.Queue()
+        self._pending: dict[int, dict[str, Any]] = {}
+        self._reader_thread: threading.Thread | None = None
+        self._stderr_thread: threading.Thread | None = None
+        self._stderr_tail: list[str] = []
 
     def _next_id(self) -> int:
         self._request_id += 1
         return self._request_id
 
+    def _reader_loop(self) -> None:
+        assert self._proc and self._proc.stdout
+        try:
+            for line in self._proc.stdout:
+                self._stdout_q.put(line)
+        except Exception:
+            pass
+        finally:
+            self._stdout_q.put(None)
+
+    def _stderr_drain_loop(self) -> None:
+        assert self._proc and self._proc.stderr
+        try:
+            for line in self._proc.stderr:
+                self._stderr_tail.append(line.rstrip())
+                if len(self._stderr_tail) > 40:
+                    self._stderr_tail.pop(0)
+        except Exception:
+            pass
+
     def start(self) -> None:
-        """Start the MCP server subprocess."""
+        import threading
         self._proc = subprocess.Popen(
             self._command,
             stdin=subprocess.PIPE,
@@ -135,75 +167,191 @@ class MCPStdioClient:
             stderr=subprocess.PIPE,
             env=self._env,
             text=True,
+            bufsize=1,
         )
-        # Initialize handshake
+        self._reader_thread = threading.Thread(target=self._reader_loop, daemon=True, name="mcp-stdout")
+        self._stderr_thread = threading.Thread(target=self._stderr_drain_loop, daemon=True, name="mcp-stderr")
+        self._reader_thread.start()
+        self._stderr_thread.start()
+
         self._send_request("initialize", {
-            "protocolVersion": "2024-11-05",
+            "protocolVersion": "2025-03-26",
             "capabilities": {},
             "clientInfo": {"name": "ragnarok", "version": "2.0"},
         })
-        # Send initialized notification
         self._send_notification("notifications/initialized", {})
 
     def stop(self) -> None:
-        if self._proc:
-            try:
-                self._proc.terminate()
-                self._proc.wait(timeout=5)
-            except Exception:
-                self._proc.kill()
-            self._proc = None
+        with self._lock:
+            if self._proc:
+                try:
+                    self._proc.terminate()
+                    self._proc.wait(timeout=5)
+                except Exception:
+                    try:
+                        self._proc.kill()
+                    except Exception:
+                        pass
+                self._proc = None
 
     def _send_request(self, method: str, params: dict) -> dict:
-        if not self._proc or not self._proc.stdin:
-            raise RuntimeError("MCP server not started")
-        req_id = self._next_id()
-        msg = {"jsonrpc": "2.0", "id": req_id, "method": method, "params": params}
-        line = json.dumps(msg) + "\n"
-        self._proc.stdin.write(line)
-        self._proc.stdin.flush()
-        # Read response
-        for _ in range(30):  # 3 second timeout
-            resp_line = self._proc.stdout.readline()
-            if resp_line:
+        import queue
+        with self._lock:
+            if not self._proc or not self._proc.stdin:
+                raise RuntimeError("MCP server not started")
+            req_id = self._next_id()
+            msg = {"jsonrpc": "2.0", "id": req_id, "method": method, "params": params}
+            self._proc.stdin.write(json.dumps(msg) + "\n")
+            self._proc.stdin.flush()
+
+            deadline = time.monotonic() + self._timeout_sec
+            while True:
+                if req_id in self._pending:
+                    resp = self._pending.pop(req_id)
+                    if "error" in resp:
+                        raise RuntimeError(f"MCP error: {resp['error']}")
+                    return resp.get("result", {})
+
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise TimeoutError(
+                        f"MCP server did not respond to '{method}' within {self._timeout_sec:.0f}s."
+                    )
                 try:
-                    resp = json.loads(resp_line)
-                    if resp.get("id") == req_id:
-                        if "error" in resp:
-                            raise RuntimeError(f"MCP error: {resp['error']}")
-                        return resp.get("result", {})
+                    line = self._stdout_q.get(timeout=remaining)
+                except queue.Empty as exc:
+                    raise TimeoutError(
+                        f"MCP server timed out waiting for '{method}'."
+                    ) from exc
+
+                if line is None:
+                    err_hint = " | ".join(self._stderr_tail[-3:])
+                    raise RuntimeError(f"MCP server exited unexpectedly. {err_hint}")
+
+                try:
+                    parsed = json.loads(line)
                 except json.JSONDecodeError:
                     continue
-            time.sleep(0.1)
-        raise TimeoutError("MCP server did not respond in time")
+                if isinstance(parsed, dict) and "id" in parsed:
+                    pid = parsed["id"]
+                    if pid == req_id:
+                        if "error" in parsed:
+                            raise RuntimeError(f"MCP error: {parsed['error']}")
+                        return parsed.get("result", {})
+                    self._pending[pid] = parsed
 
     def _send_notification(self, method: str, params: dict) -> None:
-        if not self._proc or not self._proc.stdin:
-            return
-        msg = {"jsonrpc": "2.0", "method": method, "params": params}
-        self._proc.stdin.write(json.dumps(msg) + "\n")
-        self._proc.stdin.flush()
+        with self._lock:
+            if not self._proc or not self._proc.stdin:
+                return
+            msg = {"jsonrpc": "2.0", "method": method, "params": params}
+            self._proc.stdin.write(json.dumps(msg) + "\n")
+            self._proc.stdin.flush()
 
     def list_tools(self) -> list[MCPTool]:
         result = self._send_request("tools/list", {})
-        tools = []
-        for t in result.get("tools", []):
-            tools.append(MCPTool(
+        return [
+            MCPTool(
                 name=t["name"],
                 description=t.get("description", ""),
                 input_schema=t.get("inputSchema", {}),
                 server_name="",
-            ))
-        return tools
+            )
+            for t in result.get("tools", [])
+        ]
 
     def call_tool(self, name: str, arguments: dict) -> str:
         result = self._send_request("tools/call", {"name": name, "arguments": arguments})
         content = result.get("content", [])
-        parts = []
-        for item in content:
-            if item.get("type") == "text":
-                parts.append(item.get("text", ""))
+        parts = [item.get("text", "") for item in content if item.get("type") == "text"]
         return "\n".join(parts) if parts else str(result)
+
+
+class MCPStreamableHTTPClient:
+    """MCP Streamable HTTP client supporting Bearer auth, Mcp-Session-Id & SSE replies."""
+
+    def __init__(self, endpoint_url: str, *, bearer_token: str = "", timeout_sec: float = 30.0) -> None:
+        self._url = endpoint_url
+        self._token = bearer_token
+        self._timeout = timeout_sec
+        self._session_id: str | None = None
+        self._request_id = 0
+
+    def _next_id(self) -> int:
+        self._request_id += 1
+        return self._request_id
+
+    def _post(self, payload: dict[str, Any]) -> dict[str, Any]:
+        import httpx
+        headers = {
+            "Content-Type": "application/json",
+            "Accept": "application/json, text/event-stream",
+        }
+        if self._token:
+            headers["Authorization"] = f"Bearer {self._token}"
+        if self._session_id:
+            headers["Mcp-Session-Id"] = self._session_id
+
+        with httpx.Client(timeout=self._timeout) as client:
+            r = client.post(self._url, json=payload, headers=headers)
+            r.raise_for_status()
+            sid = r.headers.get("mcp-session-id")
+            if sid:
+                self._session_id = sid
+            ctype = r.headers.get("content-type", "")
+            if "text/event-stream" in ctype:
+                for line in r.text.splitlines():
+                    if line.startswith("data:"):
+                        data = line[5:].strip()
+                        if data and data != "[DONE]":
+                            obj = json.loads(data)
+                            if "result" in obj or "error" in obj:
+                                return obj
+                return {}
+            return r.json()
+
+    def start(self) -> None:
+        resp = self._post({
+            "jsonrpc": "2.0",
+            "id": self._next_id(),
+            "method": "initialize",
+            "params": {
+                "protocolVersion": "2025-03-26",
+                "capabilities": {},
+                "clientInfo": {"name": "ragnarok", "version": "2.0"},
+            },
+        })
+        if "error" in resp:
+            raise RuntimeError(f"MCP HTTP init error: {resp['error']}")
+
+    def list_tools(self) -> list[MCPTool]:
+        resp = self._post({"jsonrpc": "2.0", "id": self._next_id(), "method": "tools/list", "params": {}})
+        result = resp.get("result", {})
+        return [
+            MCPTool(
+                name=t["name"],
+                description=t.get("description", ""),
+                input_schema=t.get("inputSchema", {}),
+                server_name="",
+            )
+            for t in result.get("tools", [])
+        ]
+
+    def call_tool(self, name: str, arguments: dict) -> str:
+        resp = self._post({
+            "jsonrpc": "2.0",
+            "id": self._next_id(),
+            "method": "tools/call",
+            "params": {"name": name, "arguments": arguments},
+        })
+        if "error" in resp:
+            raise RuntimeError(f"MCP HTTP error: {resp['error']}")
+        result = resp.get("result", {})
+        parts = [i.get("text", "") for i in result.get("content", []) if i.get("type") == "text"]
+        return "\n".join(parts) if parts else str(result)
+
+    def stop(self) -> None:
+        self._session_id = None
 
 
 # ── MCP Hub Registry ──────────────────────────────────────────────────────────
@@ -228,11 +376,9 @@ class MCPHub:
         self._clients: dict[str, MCPStdioClient] = {}
 
     def add_server(self, name: str, command: str | list[str]) -> str:
-        """Register and connect to a new MCP server."""
-        if isinstance(command, str):
-            cmd = command.split()
-        else:
-            cmd = command
+        """Register and connect to a new MCP server (safe shlex splitting)."""
+        import shlex
+        cmd = shlex.split(command) if isinstance(command, str) else list(command)
 
         server = MCPServer(name=name, command=cmd)
         client = MCPStdioClient(cmd)
@@ -250,6 +396,7 @@ class MCPHub:
                 f"Discovered {len(tools)} tools: {', '.join(t.name for t in tools[:10])}"
             )
         except Exception as exc:
+            client.stop()
             return f"Failed to connect to MCP server '{name}': {exc}"
 
     def list_servers(self) -> list[dict]:
@@ -420,7 +567,26 @@ class SkillForge:
         if not skill_name:
             return "Forge failed: could not determine skill name from generated code."
 
-        # Write to skills directory
+        # Write generated skill to quarantine folder until user explicitly approves it
+        require_approval = bool(settings.mcp_hub_config.get("forge_require_approval", True))
+        if require_approval:
+            quarantine_dir = settings.data_dir / "forged_quarantine"
+            quarantine_dir.mkdir(parents=True, exist_ok=True)
+            q_file = quarantine_dir / f"{skill_name}.py"
+            if q_file.exists():
+                return f"Quarantined skill '{skill_name}' already exists at {q_file}. Review or remove it first."
+            try:
+                q_file.write_text(raw_code, encoding="utf-8")
+                logger.info("Auto-Forge: quarantined unapproved skill '%s' at %s", skill_name, q_file)
+            except Exception as exc:
+                return f"Forge failed (quarantine write): {exc}"
+            return (
+                f"🛡️ Auto-Forge QUARANTINED: skill '{skill_name}' requires explicit approval before activation.\n"
+                f"Review file: {q_file}\n"
+                "It has NOT been imported or executed."
+            )
+
+        # Write to skills directory only when explicitly permitted without approval
         skill_file = self._skills_dir / f"{skill_name}.py"
         if skill_file.exists():
             return f"Skill '{skill_name}' already exists at {skill_file}. Use a different name."
@@ -471,52 +637,49 @@ class SkillForge:
     @staticmethod
     def _validate_code(code: str) -> str | None:
         """
-        Static validation: check for forbidden imports and syntax errors.
-        Returns error string or None if valid.
+        Strict static validation: enforce safe stdlib allowlist, block private/dunder
+        attribute escapes, dangerous builtins, and verify syntax via compile().
         """
-        # Syntax check
         try:
             tree = ast.parse(code)
         except SyntaxError as exc:
             return f"Syntax error: {exc}"
 
-        # Check for forbidden imports
-        forbidden = {
-            "boto3", "openai", "anthropic", "google.cloud", "azure",
-            "paramiko", "fabric", "socket", "ctypes", "pickle", "marshal",
+        allowed_imports = {
+            "ragnarok", "math", "cmath", "statistics", "decimal", "fractions", "random",
+            "json", "csv", "re", "string", "textwrap", "datetime", "time", "calendar",
+            "collections", "itertools", "functools", "operator", "heapq", "bisect",
+            "copy", "dataclasses", "typing", "enum", "hashlib", "hmac", "base64",
+            "uuid", "struct", "array", "numbers", "difflib", "pprint", "unicodedata",
+        }
+        blocked_builtins = {
+            "eval", "exec", "compile", "__import__", "open", "input", "breakpoint",
+            "getattr", "setattr", "delattr", "globals", "locals", "vars", "dir",
         }
         for node in ast.walk(tree):
             if isinstance(node, ast.Import):
                 for alias in node.names:
-                    if any(alias.name.startswith(f) for f in forbidden):
-                        return f"Forbidden import: {alias.name}"
+                    mod = alias.name.split(".")[0]
+                    if mod not in allowed_imports:
+                        return f"Blocked import in forged skill (not in allowlist): {alias.name}"
             elif isinstance(node, ast.ImportFrom):
-                module = node.module or ""
-                if any(module.startswith(f) for f in forbidden):
-                    return f"Forbidden import from: {module}"
+                mod = (node.module or "").split(".")[0]
+                if not mod or mod not in allowed_imports:
+                    return f"Blocked import from in forged skill (not in allowlist): {node.module}"
+            elif isinstance(node, ast.Attribute) and node.attr.startswith("_"):
+                return f"Blocked private/dunder attribute access in forged skill: {node.attr}"
+            elif isinstance(node, ast.Name) and node.id in blocked_builtins:
+                return f"Blocked builtin in forged skill: {node.id}"
 
-        # Must have MANIFEST and run()
         if "MANIFEST" not in code:
             return "Missing MANIFEST"
         if "def run(" not in code:
             return "Missing run() function"
 
-        # Sandbox test: load in isolated module with a timeout
         try:
-            spec = importlib.util.spec_from_loader("_forge_test", loader=None)
-            with tempfile.NamedTemporaryFile(mode="w", suffix=".py", delete=False) as tmp:
-                tmp.write(code)
-                tmp_path = tmp.name
-            try:
-                spec = importlib.util.spec_from_file_location("_forge_test", tmp_path)
-                mod = importlib.util.module_from_spec(spec)  # type: ignore
-                # Don't actually execute — just compile
-                compile(code, "<forge>", "exec")
-            finally:
-                Path(tmp_path).unlink(missing_ok=True)
+            compile(code, "<forge_validate>", "exec")
         except Exception as exc:
-            return f"Compilation error: {exc}"
-
+            return f"Compile check failed: {exc}"
         return None
 
     @staticmethod

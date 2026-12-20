@@ -3,7 +3,7 @@ ragnarok/skills/streaming_voice.py
 ────────────────────────────────────
 Innovation #4: Sub-300ms Local Real-Time Voice Duplex — "The Jarvis Experience"
 
-Replaces the sequential pyttsx3/SpeechRecognition pipeline with a fully streaming
+Replaces the sequential legacy pipeline with a fully streaming
 Speech-To-Text → LLM → Text-To-Speech pipeline, targeting < 300ms perceived latency.
 
 STT  : faster-whisper (local Whisper inference with VAD — Voice Activity Detection)
@@ -31,6 +31,7 @@ from __future__ import annotations
 import io
 import logging
 import queue
+import re
 import threading
 import time
 from dataclasses import dataclass
@@ -104,7 +105,7 @@ class SileroVAD:
     Falls back to energy-based VAD if torch is unavailable.
     """
 
-    def __init__(self, threshold: float = 0.5) -> None:
+    def __init__(self, threshold: float = 0.28) -> None:
         self._threshold = threshold
         self._model = None
         self._utils = None
@@ -144,7 +145,7 @@ class SileroVAD:
             return self._energy_vad(audio_chunk)
 
     @staticmethod
-    def _energy_vad(audio_chunk: "np.ndarray", threshold: float = 0.01) -> bool:
+    def _energy_vad(audio_chunk: "np.ndarray", threshold: float = 0.004) -> bool:
         """Simple RMS energy voice activity detection."""
         try:
             import numpy as np
@@ -162,34 +163,18 @@ def transcribe_audio(
     language: str = "en",
 ) -> str:
     """
-    Transcribe audio bytes (WAV/PCM format) using faster-whisper locally.
-    Returns transcribed text.
+    Transcribe WAV or raw int16 16kHz mono PCM bytes reusing voice_listen's cached
+    faster-whisper model (CUDA/CPU negotiated).
     """
-    try:
-        from faster_whisper import WhisperModel
-    except ImportError:
-        raise RuntimeError(
-            "faster-whisper not installed. Run: pip install faster-whisper"
-        )
-
     import numpy as np
+    from ragnarok.skills import voice_listen
 
-    # Load model (cached after first use)
-    model = WhisperModel(model_size, device="cpu", compute_type="int8")
+    if audio_data[:4] == b"RIFF" or audio_data[:4] == b"OggS" or audio_data[:4] == b"\x1aE\xdf\xa3":
+        audio_np = voice_listen.decode_audio_bytes(audio_data, sample_rate=16000)
+    else:
+        audio_np = np.frombuffer(audio_data, dtype=np.int16).astype(np.float32) / 32768.0
 
-    # Convert raw bytes to numpy float32
-    audio_np = np.frombuffer(audio_data, dtype=np.int16).astype(np.float32) / 32768.0
-
-    segments, info = model.transcribe(
-        audio_np,
-        language=language,
-        beam_size=5,
-        vad_filter=True,
-        vad_parameters={"threshold": 0.5},
-    )
-
-    text = " ".join(seg.text for seg in segments).strip()
-    return text
+    return voice_listen._transcribe_faster_whisper(audio_np, 16000, model_size, language or None)
 
 
 def listen_with_vad(
@@ -197,27 +182,33 @@ def listen_with_vad(
     sample_rate: int = 16000,
     chunk_duration: float = 0.5,
     silence_duration: float = 1.5,
+    max_speech_sec: float = 30.0,
 ) -> bytes | None:
     """
-    Record audio from the microphone using Silero VAD to detect
-    speech start and end boundaries. Returns raw PCM bytes or None if no speech.
+    Record audio with Silero/energy VAD, pre-roll ring buffer (0.5s so opening
+    syllables aren't clipped), and separate idle vs. active-speech timeouts.
     """
+    from collections import deque
+    import numpy as np
     try:
         import sounddevice as sd
-        import numpy as np
     except ImportError:
         raise RuntimeError("sounddevice not installed: pip install sounddevice")
 
     vad = SileroVAD()
     chunk_samples = int(sample_rate * chunk_duration)
-    silence_chunks_needed = int(silence_duration / chunk_duration)
+    silence_chunks_needed = max(1, int(silence_duration / chunk_duration))
+    max_idle_chunks = max(1, int(timeout_sec / chunk_duration))
+    max_speech_chunks = max(1, int(max_speech_sec / chunk_duration))
 
+    pre_roll: deque[np.ndarray] = deque(maxlen=2)
     recorded: list[np.ndarray] = []
     speech_started = False
     silence_count = 0
-    total_chunks = int(timeout_sec / chunk_duration)
+    idle_chunks = 0
+    speech_chunks = 0
 
-    logger.info("Listening with VAD (timeout=%.1fs)...", timeout_sec)
+    logger.info("Listening with VAD (idle_timeout=%.1fs, max_speech=%.1fs)...", timeout_sec, max_speech_sec)
     q: queue.Queue[np.ndarray] = queue.Queue()
 
     def callback(indata: np.ndarray, frames: int, t, status) -> None:
@@ -230,37 +221,56 @@ def listen_with_vad(
         blocksize=chunk_samples,
         callback=callback,
     ):
-        for _ in range(total_chunks):
+        while True:
             try:
                 chunk = q.get(timeout=chunk_duration + 0.5)
-                chunk_flat = chunk.flatten().astype(np.float32) / 32768.0
-                is_speech = vad.has_speech(chunk_flat, sample_rate)
-
-                if is_speech:
-                    if not speech_started:
-                        logger.debug("VAD: speech started")
-                        speech_started = True
-                    silence_count = 0
-                    recorded.append(chunk)
-                elif speech_started:
-                    recorded.append(chunk)  # include trailing silence
-                    silence_count += 1
-                    if silence_count >= silence_chunks_needed:
-                        logger.debug("VAD: speech ended after %d chunks", len(recorded))
-                        break
             except queue.Empty:
                 if speech_started:
+                    break
+                idle_chunks += 1
+                if idle_chunks >= max_idle_chunks:
+                    break
+                continue
+
+            chunk_flat = chunk.flatten().astype(np.float32) / 32768.0
+            is_speech = vad.has_speech(chunk_flat, sample_rate)
+
+            if is_speech:
+                if not speech_started:
+                    speech_started = True
+                    recorded.extend(pre_roll)
+                    pre_roll.clear()
+                silence_count = 0
+                speech_chunks += 1
+                recorded.append(chunk)
+                if speech_chunks >= max_speech_chunks:
+                    break
+            elif speech_started:
+                recorded.append(chunk)
+                silence_count += 1
+                speech_chunks += 1
+                if silence_count >= silence_chunks_needed or speech_chunks >= max_speech_chunks:
+                    break
+            else:
+                pre_roll.append(chunk)
+                idle_chunks += 1
+                if idle_chunks >= max_idle_chunks:
                     break
 
     if not recorded:
         return None
-
-    import numpy as np
-    audio = np.concatenate(recorded, axis=0)
-    return audio.tobytes()
+    return np.concatenate(recorded, axis=0).tobytes()
 
 
-# ── TTS: Kokoro + Piper fallback ─────────────────────────────────────────────
+# ── TTS: Kokoro LRU + Piper fallback ─────────────────────────────────────────
+
+from collections import OrderedDict as _OrderedDict
+
+_KOKORO_CACHE: _OrderedDict[str, Any] = _OrderedDict()
+_KOKORO_MAX_CACHED = 4
+_KOKORO_LOCK = threading.RLock()
+_SENTENCE_SPLIT_RE = re.compile(r"(?<=[!?;\n])\s+|(?<=[.])\s+(?=[A-Z\"'(\[])")
+
 
 def speak_streaming(
     text_iterator: Iterator[str],
@@ -268,66 +278,61 @@ def speak_streaming(
     interrupt_event: threading.Event | None = None,
 ) -> str:
     """
-    Stream text chunks from an iterator into TTS and play audio in real-time.
-    Plays audio of complete sentences as soon as they are available.
-    Supports barge-in via interrupt_event.
-
-    Returns: "completed" | "interrupted" | "error: ..."
+    Stream text chunks into TTS sentence-by-sentence (safe boundary regex that
+    won't split on decimals like '3.14' or times like '12:30').
     """
+    from ragnarok.voice.echo import EchoFilter
+
     stop = interrupt_event or _interrupt_event
     _clear_interrupt()
-
-    # Buffer text into sentences for TTS
+    echo = EchoFilter()
     sentence_buf = ""
-    sentence_terminators = {".", "!", "?", ";", ":", "\n"}
 
     def flush_sentence(buf: str) -> None:
-        """Synthesize and play one sentence buffer."""
         buf = buf.strip()
         if not buf or stop.is_set():
             return
-        try:
-            audio_data = _synthesize_kokoro(buf, voice)
-        except Exception:
-            try:
-                audio_data = _synthesize_piper(buf)
-            except Exception:
-                _speak_pyttsx3_sync(buf)
-                return
-
+        audio_data = _synthesize_kokoro(buf, voice)
+        if not audio_data:
+            audio_data = _synthesize_piper(buf)
         if audio_data and not stop.is_set():
+            echo.record_spoken(buf)
             _play_audio_interruptible(audio_data, stop)
 
     for token in text_iterator:
         if stop.is_set():
             return "interrupted"
         sentence_buf += token
-        # Flush on sentence boundary
-        for ch in sentence_buf[-len(token):]:
-            if ch in sentence_terminators and len(sentence_buf) > 10:
-                flush_sentence(sentence_buf)
-                sentence_buf = ""
-                break
+        if len(sentence_buf) > 12:
+            parts = _SENTENCE_SPLIT_RE.split(sentence_buf)
+            if len(parts) > 1:
+                for complete in parts[:-1]:
+                    flush_sentence(complete)
+                sentence_buf = parts[-1]
 
-    # Flush remaining buffer
     if sentence_buf.strip() and not stop.is_set():
         flush_sentence(sentence_buf)
 
     return "interrupted" if stop.is_set() else "completed"
 
 
-def _synthesize_kokoro(text: str, voice: str = "af_sarah") -> bytes | None:
-    """Synthesize speech with Kokoro TTS. Returns WAV bytes."""
+def _synthesize_kokoro(text: str, voice: str = "af_sarah", lang_code: str = "a") -> bytes | None:
+    """Synthesize speech with bounded LRU-cached Kokoro KPipeline (thread-safe)."""
     try:
         from kokoro import KPipeline
         import numpy as np, io, soundfile as sf
 
-        # NOTE: Kokoro pipeline is cached in production; simple init here
-        pipeline = KPipeline(lang_code="a")  # 'a' = American English
-        generator = pipeline(text, voice=voice, speed=1.0)
-        audio_chunks = []
-        for _, _, audio in generator:
-            audio_chunks.append(audio)
+        with _KOKORO_LOCK:
+            pipeline = _KOKORO_CACHE.get(lang_code)
+            if pipeline is None:
+                pipeline = KPipeline(lang_code=lang_code)
+                _KOKORO_CACHE[lang_code] = pipeline
+                while len(_KOKORO_CACHE) > _KOKORO_MAX_CACHED:
+                    _KOKORO_CACHE.popitem(last=False)
+            else:
+                _KOKORO_CACHE.move_to_end(lang_code)
+
+            audio_chunks = [audio for _, _, audio in pipeline(text, voice=voice, speed=1.0)]
 
         if not audio_chunks:
             return None
@@ -338,18 +343,21 @@ def _synthesize_kokoro(text: str, voice: str = "af_sarah") -> bytes | None:
         buf.seek(0)
         return buf.read()
     except ImportError:
-        return None  # Kokoro not installed — fall through to Piper
+        return None
     except Exception as exc:
         logger.warning("Kokoro TTS failed: %s", exc)
         return None
 
 
-def _synthesize_piper(text: str) -> bytes | None:
-    """Synthesize speech with Piper TTS CLI. Returns WAV bytes."""
-    import subprocess, tempfile, shutil
+def _synthesize_piper(text: str, voice_model: str = "") -> bytes | None:
+    """Synthesize speech with Piper TTS CLI (includes required --model flag)."""
+    import os, subprocess, tempfile, shutil
     from pathlib import Path
 
     if not shutil.which("piper"):
+        return None
+    model_path = (voice_model or os.environ.get("RAGNAROK_PIPER_MODEL", "")).strip()
+    if not model_path or not Path(model_path).exists():
         return None
 
     with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as tmp:
@@ -357,7 +365,7 @@ def _synthesize_piper(text: str) -> bytes | None:
 
     try:
         result = subprocess.run(
-            ["piper", "--output_file", tmp_path],
+            ["piper", "--model", model_path, "--output_file", tmp_path],
             input=text.encode("utf-8"),
             capture_output=True,
             timeout=30,
@@ -367,22 +375,8 @@ def _synthesize_piper(text: str) -> bytes | None:
     except Exception:
         pass
     finally:
-        try:
-            Path(tmp_path).unlink(missing_ok=True)
-        except Exception:
-            pass
+        Path(tmp_path).unlink(missing_ok=True)
     return None
-
-
-def _speak_pyttsx3_sync(text: str) -> None:
-    """Absolute fallback: pyttsx3 synchronous speech."""
-    try:
-        import pyttsx3
-        engine = pyttsx3.init()
-        engine.say(text)
-        engine.runAndWait()
-    except Exception:
-        pass
 
 
 def _play_audio_interruptible(

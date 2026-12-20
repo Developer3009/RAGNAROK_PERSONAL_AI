@@ -66,7 +66,7 @@ def extract_and_save_facts(
     try:
         result = llm.chat(
             messages=[{"role": "user", "content": prompt}],
-            model=settings.model_small,
+            model=llm.active_model("small"),
             temperature=0.1,
         )
         raw = result.content.strip()
@@ -91,21 +91,33 @@ def extract_and_save_facts(
         logger.warning("Could not parse fact extraction output: %s | raw=%r", exc, raw[:300])
         return []
 
-    # ── Save valid string facts ───────────────────────────────────────────────
+    # ── Save valid string facts with secret rejection & trust-tier quarantine ──
+    from ragnarok.safety.prompt_injection import PromptInjectionDefender
+    from ragnarok.safety.secret_masker import SecretMasker
+
     saved_ids: list[str] = []
     for fact in facts[:5]:  # hard cap at 5
         if not isinstance(fact, str) or not fact.strip():
             continue
+        clean_fact = fact.strip()
+        if SecretMasker.looks_secret(clean_fact):
+            logger.warning("Fact extraction skipped potential secret/credential.")
+            continue
+        inj = PromptInjectionDefender.analyze(clean_fact)
+        trust = "untrusted" if inj.is_suspicious else "auto"
+        if inj.is_suspicious:
+            logger.warning("Fact quarantined as untrusted (injection risk=%.2f): %r", inj.risk_score, clean_fact[:60])
+            clean_fact = inj.sanitized_text
         try:
             mid = memory_store.remember(
-                text=fact.strip(),
+                text=clean_fact,
                 kind="semantic",
-                source=source or "fact_extraction",
-                importance=0.6,
+                source=f"{source or 'fact_extraction'}:trust={trust}",
+                importance=0.2 if trust == "untrusted" else 0.6,
             )
             saved_ids.append(mid)
-            logger.info("Extracted fact: %r → memory_id=%s", fact[:80], mid)
+            logger.info("Extracted fact (%s): %r → memory_id=%s", trust, clean_fact[:80], mid)
         except Exception as exc:
-            logger.warning("Failed to save fact %r: %s", fact[:80], exc)
+            logger.warning("Failed to save fact %r: %s", clean_fact[:80], exc)
 
     return saved_ids

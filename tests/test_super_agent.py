@@ -274,7 +274,7 @@ class TestWebAgent:
 
     @pytest.mark.parametrize("url,expected", [
         ("https://example.com",   True),
-        ("http://localhost:8080", True),
+        ("http://localhost:8080", False),  # Blocked by SSRF guard (loopback/internal protection)
         ("ftp://example.com",     False),
         ("javascript:alert(1)",   False),
         ("file:///etc/passwd",    False),

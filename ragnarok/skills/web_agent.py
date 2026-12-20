@@ -45,6 +45,8 @@ ALLOWED_ACTIONS = {
     "wait",
     "new_tab",
     "switch_tab",
+    "close_tab",
+    "list_tabs",
     "extract_text",
     "scroll",
     "done",
@@ -55,23 +57,34 @@ BLOCKED_DOMAINS: set[str] = set()   # extend via config if desired
 
 
 def _is_safe_url(url: str) -> bool:
-    """Block non-HTTP schemes and optional domain block-list."""
-    url = url.strip()
+    """Block non-HTTP schemes, domain block-list, and SSRF targets (loopback/private/metadata)."""
+    from ragnarok.safety.ssrf import SSRFBlockedError, check_ssrf
+
+    url = (url or "").strip()
     if not (url.startswith("http://") or url.startswith("https://")):
         return False
     for blocked in BLOCKED_DOMAINS:
         if blocked.lower() in url.lower():
             return False
-    return True
+    try:
+        check_ssrf(url)
+        return True
+    except SSRFBlockedError as exc:
+        logger.warning("web_agent blocked SSRF URL '%s': %s", url, exc)
+        return False
 
 
-# ── Accessibility tree helper ─────────────────────────────────────────────────
+_SENSITIVE_FIELD_RE = re.compile(
+    r"\b(password|passwd|passcode|pin|cvv|cvc|otp|card[- _]?number|credit[- _]?card|ssn|routing[- _]?number)\b",
+    re.IGNORECASE,
+)
 
-async def _extract_som_elements(page: Any, max_elements: int = 65) -> str:
+
+async def _extract_som_elements(page: Any, max_elements: int = 150) -> str:
     """
     Set-of-Mark (SoM) interactive DOM indexer.
-    Assigns deterministic data-ragnarok-id='e1'..'eN' attributes on visible
-    interactive elements so click/type can target exact element IDs.
+    Filters out hidden/opacity:0/disabled/off-screen elements and excludes password
+    inputs so credentials are never surfaced to models.
     """
     js = """(maxItems) => {
         const selectors = [
@@ -87,11 +100,16 @@ async def _extract_som_elements(page: Any, max_elements: int = 65) -> str:
             if (idx > maxItems) break;
             if (seen.has(el)) continue;
             seen.add(el);
+            const tag = el.tagName.toLowerCase();
+            if (tag === 'input' && (el.getAttribute('type') || '').toLowerCase() === 'password') continue;
+            if (el.disabled || el.getAttribute('aria-disabled') === 'true') continue;
+            const style = window.getComputedStyle(el);
+            if (style.display === 'none' || style.visibility === 'hidden' || parseFloat(style.opacity || '1') <= 0.01) continue;
             const rect = el.getBoundingClientRect();
             if (rect.width <= 0 || rect.height <= 0) continue;
+            if (rect.bottom < 0 || rect.top > window.innerHeight * 2) continue;
             const id = 'e' + idx++;
             el.setAttribute('data-ragnarok-id', id);
-            const tag = el.tagName.toLowerCase();
             const label = (
                 el.getAttribute('aria-label')
                 || el.innerText
@@ -206,16 +224,17 @@ class BrowserSession:
                 logger.debug("CDP attach skipped (%s): %s", self.cdp_url, exc)
 
         # 2. Persistent visible profile (keeps YouTube/Google logins & cookies across turns)
+        use_sandbox = os.environ.get("RAGNAROK_CHROMIUM_NO_SANDBOX") != "1"
         if self.user_data_dir:
             profile_path = Path(self.user_data_dir).expanduser()
             profile_path.mkdir(parents=True, exist_ok=True)
             launch_kwargs: dict[str, Any] = {
                 "user_data_dir": str(profile_path),
                 "headless": self.headless,
-                "args": ["--start-maximized"],
+                "chromium_sandbox": use_sandbox,
+                "args": ["--start-maximized", "--hide-crash-restore-bubble"],
                 "viewport": None,
             }
-            # Prefer system Google Chrome if Playwright's bundled Chromium isn't installed
             if Path("/opt/google/chrome/chrome").exists():
                 launch_kwargs["executable_path"] = "/opt/google/chrome/chrome"
             self._context = await self._playwright.chromium.launch_persistent_context(**launch_kwargs)
@@ -225,8 +244,12 @@ class BrowserSession:
             logger.info("BrowserSession started persistent profile (headless=%s)", self.headless)
             return
 
-        # 3. Standard ephemeral Chromium launch
-        self._browser = await self._playwright.chromium.launch(headless=self.headless)
+        # 3. Standard ephemeral Chromium launch with sandbox enabled by default
+        self._browser = await self._playwright.chromium.launch(
+            headless=self.headless,
+            chromium_sandbox=use_sandbox,
+            args=["--hide-crash-restore-bubble"],
+        )
         self.page = await self._browser.new_page()
         self.page.set_default_timeout(self.timeout_ms)
         logger.debug("BrowserSession started (headless=%s)", self.headless)
@@ -265,29 +288,38 @@ class BrowserSession:
                     pass
                 await self.page.click(som_sel, timeout=5000)
                 return f"Clicked Set-of-Mark element '{clean}'"
-            # Try aria-label / button role / text / CSS selector
-            for attempt in (
-                lambda: self.page.get_by_text(selector_or_text, exact=False).first.click(timeout=4000),
-                lambda: self.page.get_by_role("button", name=selector_or_text).first.click(timeout=4000),
-                lambda: self.page.get_by_role("link", name=selector_or_text).first.click(timeout=4000),
-                lambda: self.page.locator(f'[aria-label*="{selector_or_text}" i]').first.click(timeout=4000),
-                lambda: self.page.click(selector_or_text, timeout=5000),
-            ):
-                try:
-                    await attempt()
-                    return f"Clicked '{selector_or_text}'"
-                except Exception:
-                    continue
+            escaped_aria = json.dumps(selector_or_text)
+            # Strategy ladder across main frame and child iframes
+            scopes = [self.page] + list(getattr(self.page, "frames", []) or [])
+            for scope in scopes:
+                for attempt in (
+                    lambda s=scope: s.get_by_role("button", name=selector_or_text).first.click(timeout=3000),
+                    lambda s=scope: s.get_by_role("link", name=selector_or_text).first.click(timeout=3000),
+                    lambda s=scope: s.get_by_text(selector_or_text, exact=False).first.click(timeout=3000),
+                    lambda s=scope: s.locator(f"[aria-label*={escaped_aria} i]").first.click(timeout=3000),
+                    lambda s=scope: s.click(selector_or_text, timeout=3000),
+                ):
+                    try:
+                        await attempt()
+                        return f"Clicked '{selector_or_text}'"
+                    except Exception:
+                        continue
             return f"Click failed: element '{selector_or_text}' not found or not clickable"
         except Exception as exc:
             return f"Click failed: {exc}"
 
     async def type_text(self, selector_or_text: str, text: str, press_enter: bool = True) -> str:
+        # Refuse typing into password / PIN / OTP / card fields (OWASP LLM06)
+        if _SENSITIVE_FIELD_RE.search(selector_or_text or ""):
+            return f"BLOCKED: Refusing to type into sensitive credential/payment field '{selector_or_text}'."
         try:
             clean = selector_or_text.strip().strip("[]")
             filled = False
             if clean.startswith("e") and clean[1:].isdigit():
                 som_sel = f'[data-ragnarok-id="{clean}"]'
+                inp_type = await self.page.locator(som_sel).first.get_attribute("type") or ""
+                if inp_type.lower() == "password":
+                    return f"BLOCKED: Refusing to type into password input '{clean}'."
                 await self.page.fill(som_sel, text, timeout=5000)
                 filled = True
             else:
@@ -347,7 +379,74 @@ class BrowserSession:
             await self.page.bring_to_front()
         except Exception:
             pass
-        return f"Switched to tab {idx}: {self.page.url}"
+        return f"Switched to tab {idx + 1}: {self.page.url}"
+
+    async def close_tab(self, index: int | None = None) -> str:
+        if self._context is None:
+            return "Close tab failed: no active browser context"
+        pages = self._context.pages
+        if not pages:
+            return "No open tabs to close"
+        if index is None:
+            target = self.page if self.page in pages else pages[-1]
+            tab_num = pages.index(target) + 1
+        else:
+            zero_idx = int(index) - 1
+            if zero_idx < 0 or zero_idx >= len(pages):
+                return f"Tab {index} not found (open tabs: 1–{len(pages)})"
+            target = pages[zero_idx]
+            tab_num = zero_idx + 1
+        closed_url = target.url
+        await target.close()
+        remaining = self._context.pages
+        if remaining:
+            self.page = remaining[min(tab_num - 1, len(remaining) - 1)]
+            try:
+                await self.page.bring_to_front()
+            except Exception:
+                pass
+            return f"Closed tab {tab_num} ({closed_url}). Remaining: {len(remaining)} tab(s), active: {self.page.url}"
+        self.page = None
+        return f"Closed tab {tab_num} ({closed_url}). No tabs remaining."
+
+    async def list_tabs(self) -> str:
+        if self._context is None or not self._context.pages:
+            return "No open tabs"
+        lines = []
+        for i, p in enumerate(self._context.pages, start=1):
+            marker = " [active]" if p == self.page else ""
+            lines.append(f"{i}: {p.url}{marker}")
+        return "Open tabs:\n" + "\n".join(lines)
+
+    async def search_in_page(self, query: str) -> str:
+        q = (query or "").strip()
+        if not q:
+            return "Search failed: empty query"
+        selectors = [
+            'input[type="search"]',
+            'input[name="search_query"]',
+            'input[name="q"]',
+            'textarea[name="q"]',
+            '[role="searchbox"]',
+            'input[placeholder*="search" i]',
+            'input[aria-label*="search" i]',
+            'input[name*="search" i]',
+        ]
+        for sel in selectors:
+            try:
+                loc = self.page.locator(sel).first
+                if await loc.count() > 0 and await loc.is_visible():
+                    await loc.click(timeout=3000)
+                    await loc.fill(q, timeout=3000)
+                    await loc.press("Enter", timeout=3000)
+                    try:
+                        await self.page.wait_for_timeout(1200)
+                    except Exception:
+                        pass
+                    return f"Searched for '{q}' on {self.page.url}"
+            except Exception:
+                continue
+        return f"Could not find a visible search box on {self.page.url}"
 
     async def extract_text(self) -> str:
         try:
@@ -378,7 +477,7 @@ class WebAgentLoop:
 
         Decide the SINGLE best next action and respond ONLY with valid JSON:
         {
-          "action": "<one of: navigate | click | type | press_key | scroll | wait | new_tab | switch_tab | extract_text | done | fail>",
+          "action": "<one of: navigate | click | type | press_key | scroll | wait | new_tab | switch_tab | close_tab | list_tabs | extract_text | done | fail>",
           "target": "<URL, [eN] ID, button/link text, aria-label, CSS selector, key name, or down/up>",
           "text": "<text to type — only for 'type' action>",
           "press_enter": true,
@@ -448,12 +547,23 @@ class WebAgentLoop:
 
     async def _try_fast_action(self, session: BrowserSession, task: str) -> str | None:
         """Zero-LLM fast path for direct single-action browser commands."""
-        low = task.strip().lower()
+        raw = task.strip()
+        low = raw.lower()
         if not session.page:
             return None
-        if re.fullmatch(r"(?:please\s+)?scroll\s+down(?:\s+a\s+bit)?", low):
+        if re.fullmatch(r"(?:please\s+)?(?:list|show)(?:\s+all)?(?:\s+open)?\s+tabs", low):
+            return await session.list_tabs()
+        m_close = re.fullmatch(r"(?:please\s+)?close(?:\s+the)?(?:\s+tab(?:\s+(\d+))?|(?:\s+(\d+)(?:st|nd|rd|th)?\s+tab)|(?:\s+(?:current|this)\s+tab))", low)
+        if m_close:
+            num = m_close.group(1) or m_close.group(2)
+            return await session.close_tab(int(num) if num else None)
+        m_tab = re.fullmatch(r"(?:please\s+)?(?:switch|go)(?:\s+to)?\s+tab\s+(\d+)|tab\s+(\d+)", low)
+        if m_tab:
+            num = int(m_tab.group(1) or m_tab.group(2))
+            return await session.switch_tab(max(0, num - 1))
+        if re.fullmatch(r"(?:please\s+)?scroll\s+(?:down(?:\s+a\s+bit)?|to\s+bottom)", low):
             return await session.scroll("down")
-        if re.fullmatch(r"(?:please\s+)?scroll\s+up(?:\s+a\s+bit)?", low):
+        if re.fullmatch(r"(?:please\s+)?scroll\s+(?:up(?:\s+a\s+bit)?|to\s+top)", low):
             return await session.scroll("up")
         if re.fullmatch(r"(?:please\s+)?(?:pause|resume)(?:\s+(?:the\s+)?video)?", low):
             return await session.press_key("k")
@@ -467,9 +577,27 @@ class WebAgentLoop:
             return await session.click('Subscribe')
         if re.fullmatch(r"(?:please\s+)?next\s+video", low):
             return await session.click('a.ytp-next-button')
-        m_tab = re.fullmatch(r"switch\s+(?:to\s+)?tab\s+(\d+)", low)
-        if m_tab:
-            return await session.switch_tab(max(0, int(m_tab.group(1)) - 1))
+        m_search = re.match(
+            r"^(?:(?:on\s+(?:the\s+)?(?:visible|shared|current)?\s*screen|in\s+(?:the\s+)?(?:app|application|page|browser))[,\s]+)?(?:can\s+you\s+)?(?:please\s+)?search(?:\s+for)?\s+(.+?)(?:\s+in\s+(?:the\s+)?(?:app|application|page|browser|screen))?$",
+            raw,
+            re.IGNORECASE,
+        )
+        if m_search:
+            q = m_search.group(1).strip(" '\"?.")
+            if q:
+                res = await session.search_in_page(q)
+                if not res.startswith("Could not find"):
+                    return res
+        m_press = re.match(r"^(?:please\s+)?press\s+(enter|return|escape|esc|tab|space|backspace|arrowup|arrowdown|arrowleft|arrowright)$", raw, re.IGNORECASE)
+        if m_press:
+            key_map = {"return": "Enter", "esc": "Escape", "space": "Space"}
+            k = m_press.group(1)
+            return await session.press_key(key_map.get(k.lower(), k.capitalize()))
+        m_click = re.match(r"^(?:please\s+)?(?:click(?:\s+on)?|tap)\s+(.+?)\s*$", raw, re.IGNORECASE)
+        if m_click:
+            tgt = m_click.group(1).strip(" '\"?.")
+            if tgt:
+                return await session.click(tgt)
         return None
 
     async def _execute_loop(
@@ -496,7 +624,9 @@ class WebAgentLoop:
             gate = _detect_human_gate(tree, url)
             if gate:
                 return gate
-            combined_obs = f"{tree}\n\nInteractive Elements (Set-of-Mark):\n{som}" if som else tree
+            from ragnarok.safety.prompt_injection import PromptInjectionDefender
+            raw_obs = f"{tree}\n\nInteractive Elements (Set-of-Mark):\n{som}" if som else tree
+            combined_obs = PromptInjectionDefender.wrap_untrusted(raw_obs, source=url)
             history = "\n".join(history_lines)
 
             decision = self._decide(task, url, combined_obs, history)
@@ -529,7 +659,12 @@ class WebAgentLoop:
             elif action == "new_tab":
                 result = await session.new_tab(target)
             elif action == "switch_tab":
-                result = await session.switch_tab(int(target or 0))
+                result = await session.switch_tab(max(0, int(target or 1) - 1))
+            elif action == "close_tab":
+                idx = int(target) if str(target or "").strip().isdigit() else None
+                result = await session.close_tab(idx)
+            elif action == "list_tabs":
+                result = await session.list_tabs()
             elif action == "extract_text":
                 result = await session.extract_text()
             elif action == "scroll":
@@ -561,6 +696,7 @@ class WebAgentLoop:
 
     def run_sync(self, task: str, start_url: str, max_steps: int = 10) -> str:
         """Synchronous wrapper — runs the async loop in a new event loop."""
+        loop = None
         try:
             loop = asyncio.new_event_loop()
             return loop.run_until_complete(
@@ -570,7 +706,8 @@ class WebAgentLoop:
             logger.exception("WebAgentLoop.run_sync failed: %s", exc)
             return f"ERROR: {exc}"
         finally:
-            loop.close()
+            if loop is not None:
+                loop.close()
 
 
 # ── Singleton ─────────────────────────────────────────────────────────────────

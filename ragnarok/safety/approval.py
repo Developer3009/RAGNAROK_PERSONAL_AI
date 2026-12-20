@@ -17,6 +17,7 @@ import logging
 import queue
 import threading
 import time
+import uuid
 from dataclasses import dataclass, field
 from enum import Enum
 from typing import Any, Callable
@@ -64,6 +65,7 @@ class ApprovalManager:
         self,
         default_timeout_sec: float | None = None,
         approval_handler: Callable[[ApprovalRequest], ApprovalDecision] | None = None,
+        auto_approve: bool = False,
     ) -> None:
         self.timeout_sec = (
             default_timeout_sec
@@ -71,6 +73,7 @@ class ApprovalManager:
             else getattr(settings, "approval_timeout_sec", 60.0)
         )
         self.handler = approval_handler
+        self.auto_approve = bool(auto_approve)
         self._history: list[ApprovalDecision] = []
         self._pending: dict[str, tuple[ApprovalRequest, threading.Event, list[ApprovalDecision | None]]] = {}
         self._lock = threading.Lock()
@@ -116,7 +119,7 @@ class ApprovalManager:
         """
         timeout = timeout_sec if timeout_sec is not None else self.timeout_sec
         req = ApprovalRequest(
-            request_id=f"appr-{int(time.time() * 1000)}",
+            request_id=f"appr-{uuid.uuid4().hex[:12]}",
             tool_name=tool_name,
             args=dict(args),
             risk_level=risk_level,
@@ -127,6 +130,19 @@ class ApprovalManager:
             "APPROVAL REQUIRED: Tool='%s' Risk='%s' Timeout=%.1fs Args=%s",
             tool_name, risk_level, timeout, args
         )
+
+        # System-level auto-approve switch (still records decision in audit history)
+        if self.auto_approve:
+            decision = ApprovalDecision(
+                status=ApprovalStatus.APPROVED,
+                tool_name=tool_name,
+                args=dict(args),
+                comment="Auto-approved by system-level auto_approve switch.",
+            )
+            logger.info("AUTO-APPROVED: Tool='%s' Risk='%s'", tool_name, risk_level)
+            with self._lock:
+                self._history.append(decision)
+            return decision
 
         event = threading.Event()
         holder: list[ApprovalDecision | None] = [None]
