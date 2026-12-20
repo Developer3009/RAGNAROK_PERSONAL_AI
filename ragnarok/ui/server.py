@@ -12,7 +12,7 @@ import sys
 import webbrowser
 import uvicorn
 
-from ragnarok.ui.app import app, ACTIVE_TOKEN
+from ragnarok.ui.app import app, ACTIVE_TOKEN, state
 
 
 def start_server(
@@ -39,7 +39,11 @@ def start_server(
         except Exception:
             pass
 
-    uvicorn.run(app, host=host, port=port, log_level="info")
+    state.automations.start()
+    try:
+        uvicorn.run(app, host=host, port=port, log_level="info")
+    finally:
+        state.automations.stop()
 
 
 def main() -> None:

@@ -51,6 +51,8 @@ htmlcov/
 .coverage
 
 # Ragnarok runtime
+.env
+.env.*
 data/inbox/*
 data/processed/*
 data/knowledge/*

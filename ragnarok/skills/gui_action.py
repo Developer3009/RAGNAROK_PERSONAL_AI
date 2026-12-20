@@ -97,10 +97,34 @@ MANIFEST = SkillManifest(
 
 @dataclass
 class ScreenCoord:
-    x: int
-    y: int
+    x: float
+    y: float
     confidence: float = 1.0
     element_label: str = ""
+
+
+def _annotate_grid_overlay(png_bytes: bytes, grid_divisions: int = 10) -> bytes:
+    """Draw a subtle 0.0-1.0 coordinate reference grid on a copy of the screenshot for VLM grounding."""
+    try:
+        from PIL import Image, ImageDraw
+        img = Image.open(io.BytesIO(png_bytes)).convert("RGBA")
+        overlay = Image.new("RGBA", img.size, (0, 0, 0, 0))
+        draw = ImageDraw.Draw(overlay)
+        w, h = img.size
+        for i in range(1, grid_divisions):
+            frac = i / grid_divisions
+            gx = int(w * frac)
+            gy = int(h * frac)
+            draw.line([(gx, 0), (gx, h)], fill=(0, 220, 255, 70), width=1)
+            draw.line([(0, gy), (w, gy)], fill=(0, 220, 255, 70), width=1)
+            draw.text((gx + 3, 4), f"{frac:.1f}", fill=(0, 240, 255, 190))
+            draw.text((4, gy + 3), f"{frac:.1f}", fill=(0, 240, 255, 190))
+        combined = Image.alpha_composite(img, overlay).convert("RGB")
+        buf = io.BytesIO()
+        combined.save(buf, format="PNG")
+        return buf.getvalue()
+    except Exception:
+        return png_bytes
 
 
 def _capture_screenshot(monitor: int = 1) -> tuple[bytes, int, int]:
@@ -155,11 +179,12 @@ def _query_vlm_grounding(
     target: str,
     vision_model: str = "llava",
 ) -> ScreenCoord | None:
-    """Use a local Ollama vision model to locate a UI element."""
+    """Use a local Ollama vision model to locate a UI element with a Set-of-Mark coordinate grid."""
     import requests
     from ragnarok.config import settings
 
-    img_b64 = _screenshot_to_base64(png_bytes)
+    annotated_png = _annotate_grid_overlay(png_bytes)
+    img_b64 = _screenshot_to_base64(annotated_png)
     prompt = _GROUNDING_PROMPT.format(target=target)
 
     payload = {
@@ -201,8 +226,8 @@ def _query_vlm_grounding(
             return None
 
         return ScreenCoord(
-            x=int(x_norm),  # normalized — will be converted with screen dims
-            y=int(y_norm),  # normalized — will be converted with screen dims
+            x=x_norm,
+            y=y_norm,
             confidence=confidence,
             element_label=label,
         )
@@ -325,12 +350,8 @@ def run(args: dict) -> str:
             f"Try a more specific description or ensure the element is visible."
         )
 
-    # Convert normalized coords to absolute pixel coords
-    # VLM returns floats 0..1 but we stored them as int — re-parse properly
-    # Re-do: treat raw values as normalized 0..1 floats
-    # The _query_vlm_grounding stores normalized values — retrieve them properly
-    abs_x = int(coord.x * screen_w) if coord.x <= 1 else coord.x
-    abs_y = int(coord.y * screen_h) if coord.y <= 1 else coord.y
+    abs_x = int(coord.x * screen_w) if coord.x <= 1.0 else int(coord.x)
+    abs_y = int(coord.y * screen_h) if coord.y <= 1.0 else int(coord.y)
 
     label_info = f" (VLM located: '{coord.element_label}', confidence: {coord.confidence:.2f})"
     result_parts = [f"Located '{target}' at ({abs_x}, {abs_y}){label_info}"]

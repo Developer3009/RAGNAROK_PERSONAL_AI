@@ -220,3 +220,27 @@ Ragnarok treats every tool call as potentially dangerous:
 * It never runs commands outside a strict whitelist.
 * It resolves file paths using `os.path.realpath` to guarantee no script can escape into system folders (`C:\Windows` or `/etc`).
 * Every action is timestamped and signed with a secret HMAC key, ensuring logs cannot be modified without detection.
+
+---
+
+## 🚀 Latest Architecture Upgrades
+
+- **Dual Provider Layer & Task-Aware Routing (`ragnarok/llm.py`)**:
+  - Supports `ollama` (local offline default) and `openai_compatible` (e.g., NVIDIA NIM) with HTTP keep-alive pooling.
+  - Task-aware routing (`NVIDIA_TASK_MODELS`, `select_model_for_task()`, `vision_chat()`):
+    - Vision: `nvidia/nemotron-3.5-super-vl-120b-a12b` (fallback `google/gemma-3-12b-it`)
+    - Deep reasoning: `nvidia/nemotron-3-ultra-550b-a55b`
+    - Coding: `qwen/qwen4-35b-a3b`
+    - Summarization / General: `nvidia/nemotron-3.5-lightning-30b-a3b`
+    - Fast / Short queries (`<= 6` words) & browser step decisions: `nvidia/nemotron-3.5-bolt-e4b`
+    - Translation: `nvidia/riva-translate-4b-instruct-v2`
+    - Embeddings: `nvidia/nemotron-3.5-embed-1b` (`input_type: "query"`, 2048-dim) on NVIDIA NIM, `nomic-embed-text` on Ollama.
+- **Voice & Wake Pipeline (`voice_listen.py`, `voice_speak.py`, `index.html`)**:
+  - Serialized `_TTS_LOCK` subprocess execution for `pyttsx3` and `_WHISPER_LOCK` for `faster-whisper` (`beam_size=1`, `vad_filter=True`, RMS silence skip).
+  - Wake word `"June"` with 5-minute hands-free session timer, local Whisper wake polling fallback, and echo-filtered barge-in.
+- **Persistent Live Browser Runner (`ragnarok/skills/web_agent.py`)**:
+  - Persistent visible Chrome profile or CDP attach (`127.0.0.1:9222`), Set-of-Mark indexing, and zero-LLM `_try_fast_action` shortcuts for scroll, pause/resume, mute/unmute, fullscreen, like, subscribe, next video, and tab switching.
+- **Multimodal Vision & Media Summarization**:
+  - `analyze_screen_and_suggest_actions()` powering `/api/vision/screen-suggest` and `/api/vision/screen-act`.
+  - `ragnarok/skills/video_summarizer.py` powering `/api/media/summarize` via local `faster-whisper` + PyAV transcription and LLM summarization.
+- **New Subsystems**: `ragnarok/agent/sessions.py`, `ragnarok/memory/rag.py`, `ragnarok/triggers/automations.py`, `ragnarok/channels/bridge.py`, `ragnarok/desktop/tray.py`, `ragnarok/onboarding.py`, `code_interpreter.py`, `email_client.py`, `rag_search.py`, `automation_manager.py`, plus `Dockerfile` and `docker-compose.yml`.

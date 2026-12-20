@@ -1,0 +1,29 @@
+services:
+  ollama:
+    image: ollama/ollama:latest
+    container_name: ragnarok-ollama
+    ports:
+      - "11434:11434"
+    volumes:
+      - ollama_models:/root/.ollama
+    restart: unless-stopped
+
+  ragnarok:
+    build: .
+    container_name: ragnarok-core
+    depends_on:
+      - ollama
+    ports:
+      - "127.0.0.1:8000:8000"
+    environment:
+      - RAGNAROK_DATA_DIR=/app/runtime_data
+      - RAGNAROK_LLM_PROVIDER=ollama
+    volumes:
+      - ./runtime_data:/app/runtime_data
+      - ./logs:/app/logs
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    restart: unless-stopped
+
+volumes:
+  ollama_models:

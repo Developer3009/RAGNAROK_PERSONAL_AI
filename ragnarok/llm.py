@@ -23,10 +23,12 @@ import logging
 import time
 from dataclasses import dataclass, field
 from typing import Any, Generator
+from urllib.parse import urlparse
 
 import httpx
 
 from ragnarok.config import settings
+from ragnarok.safety.secret_masker import SecretMasker
 
 logger = logging.getLogger(__name__)
 
@@ -69,6 +71,218 @@ def _make_client() -> httpx.Client:
     )
 
 
+def _make_openai_client(base_url: str | None = None, api_key: str | None = None) -> httpx.Client:
+    url = (base_url or settings.openai_base_url).rstrip("/")
+    key = api_key if api_key is not None else settings.openai_api_key
+    headers = {"Content-Type": "application/json"}
+    if key:
+        headers["Authorization"] = f"Bearer {key}"
+    return httpx.Client(
+        base_url=url,
+        headers=headers,
+        timeout=settings.ollama_timeout,
+        limits=httpx.Limits(max_keepalive_connections=12, max_connections=24),
+    )
+
+
+def _is_local_url(url: str) -> bool:
+    host = (urlparse(url).hostname or "").lower()
+    return host in {"localhost", "127.0.0.1", "::1", "0.0.0.0", "ollama"}
+
+
+def _sanitize_messages_for_remote(messages: list[dict[str, Any]], target_url: str) -> list[dict[str, Any]]:
+    """Mask potential secrets/PII before sending prompts to a non-local OpenAI-compatible host."""
+    if not settings.mask_pii_for_cloud or _is_local_url(target_url):
+        return messages
+    sanitized: list[dict[str, Any]] = []
+    for msg in messages:
+        copy = dict(msg)
+        if isinstance(copy.get("content"), str):
+            copy["content"] = SecretMasker.mask_text(copy["content"])
+        sanitized.append(copy)
+    return sanitized
+
+
+class ModelRouter:
+    """
+    Task-aware local/hybrid model router.
+    Picks the best model tier (small, code, vision, main) based on prompt intent.
+    """
+
+    _CODE_KEYWORDS = (
+        "python", "javascript", "typescript", "sql", "bash", "debug", "traceback",
+        "stack trace", "refactor", "function", "class ", "unit test", "regex", "code",
+    )
+    _VISION_KEYWORDS = ("screenshot", "screen", "image", "diagram", "chart", "ui element")
+
+    @classmethod
+    def select_model(
+        cls,
+        prompt: str,
+        task_hint: str | None = None,
+        explicit_model: str | None = None,
+    ) -> str:
+        if explicit_model:
+            return explicit_model
+        if not settings.smart_routing:
+            return active_model("main")
+        hint = (task_hint or "").lower()
+        if hint == "code":
+            return active_model("code")
+        if hint == "vision":
+            return active_model("vision")
+        if hint == "fast":
+            return active_model("small")
+        lower = (prompt or "").lower()
+        if any(kw in lower for kw in cls._VISION_KEYWORDS):
+            return active_model("vision")
+        if any(kw in lower for kw in cls._CODE_KEYWORDS):
+            return active_model("code")
+        if len(lower) < 80 and "?" not in lower:
+            return active_model("small")
+        return active_model("main")
+
+
+# Active runtime provider overrides (configurable via settings API without restarting)
+_RUNTIME_LLM_CONFIG: dict[str, Any] = {
+    "provider": None,
+    "openai_base_url": None,
+    "openai_api_key": None,
+    "model_main": None,
+    "model_small": None,
+    "model_code": None,
+    "model_vision": None,
+}
+
+NVIDIA_NIM_BASE_URL = "https://integrate.api.nvidia.com/v1"
+VLLM_OMNI_DEFAULT_URL = "http://localhost:8080/v1"
+CURATED_OMNI_AUDIO_MODELS = [
+    "fishaudio/realtime1-mini-thinker",
+    "higurashi-ai/Haru-4B",
+]
+CURATED_NVIDIA_MODELS = [
+    "nvidia/nemotron-3.5-lightning-30b-a3b",
+    "nvidia/nemotron-3.5-bolt-e4b",
+    "qwen/qwen4-35b-a3b",
+    "minimaxai/minimax-m3.1-flash",
+    "nvidia/nemotron-3.5-super-vl-120b-a12b",
+    "nvidia/nemotron-3-ultra-550b-a55b",
+    "moonshotai/kimi-k3.1-pro",
+    "z-ai/glm-5.3-flash",
+    "google/gemma-3-12b-it",
+    "google/gemma-3-4b-it",
+    "nvidia/cosmos-reason2-8b",
+    "nvidia/riva-translate-4b-instruct-v2",
+    "bigcode/starcoder2-15b",
+]
+
+NVIDIA_TASK_MODELS: dict[str, str] = {
+    "vision": "nvidia/nemotron-3.5-super-vl-120b-a12b",
+    "vision_fast": "google/gemma-3-12b-it",
+    "reasoning": "nvidia/nemotron-3-ultra-550b-a55b",
+    "code": "qwen/qwen4-35b-a3b",
+    "summarize": "nvidia/nemotron-3.5-lightning-30b-a3b",
+    "translate": "nvidia/riva-translate-4b-instruct-v2",
+    "fast": "nvidia/nemotron-3.5-bolt-e4b",
+    "embed": "nvidia/nemotron-3.5-embed-1b",
+}
+
+
+def select_model_for_task(task: str = "", task_type: str | None = None) -> str:
+    """Select the best available model for the task (multi-model NVIDIA NIM routing when active)."""
+    prov = _active_provider()
+    base_url = (_RUNTIME_LLM_CONFIG["openai_base_url"] or settings.openai_base_url or "").lower()
+    if prov != "openai_compatible" or "nvidia" not in base_url:
+        return active_model("vision" if task_type == "vision" else "main")
+
+    kind = (task_type or "").strip().lower()
+    if not kind:
+        low = (task or "").lower()
+        if any(k in low for k in ("screen", "screenshot", "image", "vision", "what do you see", "look at")):
+            kind = "vision"
+        elif any(k in low for k in ("translate", "translation", "spanish", "french", "hindi", "german", "japanese")):
+            kind = "translate"
+        elif any(k in low for k in ("code", "python", "javascript", "bug", "debug", "refactor", "function", "sql", "regex")):
+            kind = "code"
+        elif any(k in low for k in ("summarize", "summary", "transcript", "key points", "takeaways")):
+            kind = "summarize"
+        elif any(k in low for k in ("analyze deeply", "architecture", "reason", "proof", "strategy", "complex", "plan")):
+            kind = "reasoning"
+        elif len(low.split()) <= 6:
+            kind = "fast"
+        else:
+            kind = "summarize"
+    return NVIDIA_TASK_MODELS.get(kind, active_model("main"))
+
+
+def active_model(tier: str = "main") -> str:
+    """Return the active model for a tier ('main'|'small'|'code'|'vision') honoring runtime overrides."""
+    override = _RUNTIME_LLM_CONFIG.get(f"model_{tier}")
+    if override:
+        return override
+    if tier == "small":
+        return _RUNTIME_LLM_CONFIG.get("model_main") or settings.model_small
+    if tier == "code":
+        return _RUNTIME_LLM_CONFIG.get("model_main") or settings.model_code
+    if tier == "vision":
+        return settings.model_vision
+    return settings.model_main
+
+
+def configure_provider(
+    provider: str | None = None,
+    openai_base_url: str | None = None,
+    openai_api_key: str | None = None,
+    model_main: str | None = None,
+    model_small: str | None = None,
+    model_code: str | None = None,
+    model_vision: str | None = None,
+) -> dict[str, Any]:
+    """Update runtime LLM provider and model settings."""
+    if provider is not None:
+        _RUNTIME_LLM_CONFIG["provider"] = provider
+    if openai_base_url is not None:
+        _RUNTIME_LLM_CONFIG["openai_base_url"] = openai_base_url
+    if openai_api_key is not None:
+        _RUNTIME_LLM_CONFIG["openai_api_key"] = openai_api_key
+    if model_main is not None:
+        _RUNTIME_LLM_CONFIG["model_main"] = model_main.strip() or None
+    if model_small is not None:
+        _RUNTIME_LLM_CONFIG["model_small"] = model_small.strip() or None
+    if model_code is not None:
+        _RUNTIME_LLM_CONFIG["model_code"] = model_code.strip() or None
+    if model_vision is not None:
+        _RUNTIME_LLM_CONFIG["model_vision"] = model_vision.strip() or None
+    return get_provider_status()
+
+
+def get_provider_status() -> dict[str, Any]:
+    provider = _RUNTIME_LLM_CONFIG["provider"] or settings.llm_provider
+    base_url = _RUNTIME_LLM_CONFIG["openai_base_url"] or settings.openai_base_url
+    _embed = settings.model_embed
+    if provider.lower() == "openai_compatible" and "nvidia" in (base_url or "").lower() and _embed in ("nomic-embed-text", ""):
+        _embed = NVIDIA_TASK_MODELS["embed"]
+    return {
+        "provider": provider,
+        "ollama_url": settings.ollama_url,
+        "openai_base_url": base_url,
+        "openai_has_key": bool(_RUNTIME_LLM_CONFIG["openai_api_key"] or settings.openai_api_key),
+        "allow_cloud_fallback": settings.allow_cloud_fallback,
+        "smart_routing": settings.smart_routing,
+        "models": {
+            "main": active_model("main"),
+            "small": active_model("small"),
+            "code": active_model("code"),
+            "vision": active_model("vision"),
+            "embed": _embed,
+        },
+    }
+
+
+def _active_provider(override: str | None = None) -> str:
+    return (override or _RUNTIME_LLM_CONFIG["provider"] or settings.llm_provider or "ollama").lower()
+
+
 def _retry(fn, *, attempts: int, delay: float):
     """Call fn(), retrying up to `attempts` times on httpx errors."""
     last_err: Exception | None = None
@@ -95,24 +309,31 @@ def chat(
     model: str | None = None,
     temperature: float = 0.7,
     system: str | None = None,
+    provider: str | None = None,
 ) -> ChatResult:
     """
-    Send a multi-turn conversation to Ollama and return the assistant reply.
+    Send a multi-turn conversation to the active LLM backend (Ollama or OpenAI-compatible)
+    and return the assistant reply.
 
     Args:
-        messages: List of {"role": "user"|"assistant"|"system", "content": "..."}
-        model:    Override model from config (defaults to chat_main).
+        messages:    List of {"role": "user"|"assistant"|"system", "content": "..."}
+        model:       Override model from config (defaults to chat_main).
         temperature: Sampling temperature.
-        system:   Optional system prompt prepended to messages.
+        system:      Optional system prompt prepended to messages.
+        provider:    Optional backend override ('ollama' | 'openai_compatible').
 
     Returns:
         ChatResult with content, model, latency_ms, token_count.
     """
-    _model = model or settings.model_main
+    _model = model or active_model("main")
     full_messages: list[dict] = []
     if system:
         full_messages.append({"role": "system", "content": system})
     full_messages.extend(messages)
+
+    active_prov = _active_provider(provider)
+    if active_prov == "openai_compatible":
+        return _openai_chat(full_messages, model=_model, temperature=temperature)
 
     payload = {
         "model": _model,
@@ -129,7 +350,14 @@ def chat(
             r.raise_for_status()
             return r.json()
 
-    data = _retry(_call, attempts=settings.ollama_retries, delay=settings.ollama_retry_delay)
+    try:
+        data = _retry(_call, attempts=settings.ollama_retries, delay=settings.ollama_retry_delay)
+    except RuntimeError:
+        if settings.allow_cloud_fallback:
+            logger.warning("Ollama unreachable; falling back to OpenAI-compatible provider")
+            return _openai_chat(full_messages, model=_model, temperature=temperature)
+        raise
+
     latency_ms = (time.perf_counter() - t0) * 1000
 
     result = ChatResult(
@@ -145,25 +373,130 @@ def chat(
     return result
 
 
+def _openai_chat(
+    full_messages: list[dict[str, Any]],
+    model: str,
+    temperature: float = 0.7,
+) -> ChatResult:
+    base_url = _RUNTIME_LLM_CONFIG["openai_base_url"] or settings.openai_base_url
+    api_key = _RUNTIME_LLM_CONFIG["openai_api_key"] or settings.openai_api_key
+    safe_messages = _sanitize_messages_for_remote(full_messages, base_url)
+    payload = {
+        "model": model,
+        "messages": safe_messages,
+        "temperature": temperature,
+        "stream": False,
+    }
+    t0 = time.perf_counter()
+
+    def _call():
+        with _make_openai_client(base_url, api_key) as client:
+            r = client.post("/chat/completions", json=payload)
+            r.raise_for_status()
+            return r.json()
+
+    data = _retry(_call, attempts=settings.ollama_retries, delay=settings.ollama_retry_delay)
+    latency_ms = (time.perf_counter() - t0) * 1000
+    choice = (data.get("choices") or [{}])[0]
+    msg = choice.get("message", {})
+    usage = data.get("usage", {})
+    return ChatResult(
+        content=msg.get("content") or "",
+        model=data.get("model", model),
+        latency_ms=latency_ms,
+        token_count=int(usage.get("completion_tokens", 0)),
+    )
+
+
+def audio_chat(
+    audio_bytes: bytes,
+    *,
+    audio_format: str = "wav",
+    prompt: str = "Respond naturally to the spoken user audio.",
+    model: str | None = None,
+    base_url: str | None = None,
+    api_key: str | None = None,
+) -> dict[str, Any]:
+    """
+    Send raw audio directly to an audio-text-to-text / audio-to-audio OpenAI-compatible
+    server (such as vLLM-Omni serving fishaudio/realtime1-mini-thinker or higurashi-ai/Haru-4B).
+    """
+    import base64
+
+    target_model = model or active_model("main")
+    target_url = base_url or _RUNTIME_LLM_CONFIG["openai_base_url"] or settings.openai_base_url
+    target_key = api_key if api_key is not None else (_RUNTIME_LLM_CONFIG["openai_api_key"] or settings.openai_api_key)
+    b64_audio = base64.b64encode(audio_bytes).decode("ascii")
+
+    content_parts: list[dict[str, Any]] = [
+        {"type": "input_audio", "input_audio": {"data": b64_audio, "format": audio_format}},
+    ]
+    if prompt:
+        content_parts.insert(0, {"type": "text", "text": prompt})
+
+    payload = {
+        "model": target_model,
+        "messages": [{"role": "user", "content": content_parts}],
+        "stream": False,
+    }
+
+    t0 = time.perf_counter()
+    with _make_openai_client(target_url, target_key) as client:
+        r = client.post("/chat/completions", json=payload)
+        r.raise_for_status()
+        data = r.json()
+
+    latency_ms = round((time.perf_counter() - t0) * 1000, 1)
+    choice = (data.get("choices") or [{}])[0]
+    msg = choice.get("message", {})
+    audio_out = msg.get("audio") or {}
+    return {
+        "text": msg.get("content") or audio_out.get("transcript") or "",
+        "audio_base64": audio_out.get("data") or "",
+        "model": data.get("model", target_model),
+        "latency_ms": latency_ms,
+    }
+
+
 _EMBED_CACHE: dict[tuple[str, str], list[float]] = {}
 
-def embed(text: str, model: str | None = None) -> list[float]:
+def embed(text: str, model: str | None = None, provider: str | None = None) -> list[float]:
     """
     Return an embedding vector for `text`.
 
     Args:
-        text:  Input text to embed.
-        model: Override embedding model (defaults to config embed model).
+        text:     Input text to embed.
+        model:    Override embedding model (defaults to config embed model).
+        provider: Optional backend override ('ollama' | 'openai_compatible').
 
     Returns:
         List[float] embedding vector.
     """
     _model = model or settings.model_embed
-    cache_key = (_model, text)
+    active_prov = _active_provider(provider)
+    cache_key = (f"{active_prov}:{_model}", text)
     if cache_key in _EMBED_CACHE:
         return _EMBED_CACHE[cache_key]
 
     t0 = time.perf_counter()
+
+    if active_prov == "openai_compatible":
+        base_url = _RUNTIME_LLM_CONFIG["openai_base_url"] or settings.openai_base_url
+        api_key = _RUNTIME_LLM_CONFIG["openai_api_key"] or settings.openai_api_key
+        if "nvidia" in (base_url or "").lower() and _model in ("nomic-embed-text", ""):
+            _model = NVIDIA_TASK_MODELS["embed"]
+        oa_payload: dict[str, Any] = {"model": _model, "input": text}
+        if "nvidia" in (base_url or "").lower():
+            oa_payload["input_type"] = "query"
+        def _oa_call():
+            with _make_openai_client(base_url, api_key) as client:
+                r = client.post("/embeddings", json=oa_payload)
+                r.raise_for_status()
+                return r.json()
+        data = _retry(_oa_call, attempts=settings.ollama_retries, delay=settings.ollama_retry_delay)
+        vector = data["data"][0]["embedding"]
+        _EMBED_CACHE[cache_key] = vector
+        return vector
 
     def _call():
         with _make_client() as client:
@@ -190,25 +523,31 @@ def chat_with_tools(
     model: str | None = None,
     temperature: float = 0.0,
     system: str | None = None,
+    provider: str | None = None,
 ) -> ChatToolResult:
     """
     Chat with tool definitions.  Parses the model's tool_call response.
 
     Args:
-        messages: Conversation history.
-        tools:    List of tool schema dicts (OpenAI function-call format).
-        model:    Model override.
+        messages:    Conversation history.
+        tools:       List of tool schema dicts (OpenAI function-call format).
+        model:       Model override.
         temperature: Lower = more deterministic tool selection.
-        system:   Optional system prompt.
+        system:      Optional system prompt.
+        provider:    Optional backend override ('ollama' | 'openai_compatible').
 
     Returns:
         ChatToolResult — check .has_tool_calls to decide next step.
     """
-    _model = model or settings.model_main
+    _model = model or active_model("main")
     full_messages: list[dict] = []
     if system:
         full_messages.append({"role": "system", "content": system})
     full_messages.extend(messages)
+
+    active_prov = _active_provider(provider)
+    if active_prov == "openai_compatible":
+        return _openai_chat_with_tools(full_messages, tools=tools, model=_model, temperature=temperature)
 
     payload = {
         "model": _model,
@@ -330,29 +669,179 @@ def chat_with_tools(
     return result
 
 
+def _inject_prompt_guided_tools(full_messages: list[dict[str, Any]], tools: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Convert tool schemas + role='tool' history into clean prompt-guided messages for models without native tool APIs."""
+    tool_guide = ""
+    if tools:
+        tool_descs = []
+        for t in tools:
+            fn = t.get("function", {})
+            tool_descs.append(f"- {fn.get('name')}: {fn.get('description', '')}")
+        tool_guide = (
+            "\n\nAvailable tools:\n"
+            + "\n".join(tool_descs)
+            + '\n\nIf you need to call a tool, reply ONLY with JSON: {"name": "<tool_name>", "arguments": {<args>}}'
+            + '\nIMPORTANT: If you have already received the tool result, or have enough information, do NOT call any more tools — give your final direct response to the user in plain text.'
+        )
+
+    cleaned_msgs: list[dict[str, Any]] = []
+    for m in full_messages:
+        if m.get("role") == "tool":
+            t_name = m.get("tool_name") or m.get("name") or "tool"
+            cleaned_msgs.append({
+                "role": "user",
+                "content": f"[Tool Result for '{t_name}']:\n{m.get('content', '')}\n\nBased on this tool result, please answer the user request now in plain text.",
+            })
+        else:
+            copy = dict(m)
+            copy.pop("name", None)
+            cleaned_msgs.append(copy)
+
+    if tool_guide:
+        if cleaned_msgs and cleaned_msgs[0].get("role") == "system":
+            cleaned_msgs[0] = {
+                "role": "system",
+                "content": cleaned_msgs[0].get("content", "") + tool_guide,
+            }
+        else:
+            cleaned_msgs.insert(0, {"role": "system", "content": tool_guide.strip()})
+    return cleaned_msgs
+
+
+def _parse_text_tool_calls(final_content: str | None) -> tuple[list[ToolCall], str | None]:
+    """Extract JSON-formatted tool calls from text when a model didn't emit structured tool_calls."""
+    if not final_content:
+        return [], final_content
+    import re
+    candidates: list[str] = []
+    candidates.extend(re.findall(r'```(?:json)?\s*(\{[\s\S]*?\})\s*```', final_content, re.DOTALL))
+    candidates.extend(re.findall(r'(\{(?:[^{}]|(?:\{[^{}]*\}))*\})', final_content, re.DOTALL))
+    for cand in candidates:
+        try:
+            obj = json.loads(cand)
+            if isinstance(obj, dict) and "name" in obj:
+                t_name = str(obj["name"]).strip()
+                t_args = obj.get("arguments", {})
+                if isinstance(t_args, str):
+                    try:
+                        t_args = json.loads(t_args)
+                    except Exception:
+                        t_args = {}
+                return [ToolCall(name=t_name, arguments=t_args if isinstance(t_args, dict) else {})], None
+        except Exception:
+            continue
+    return [], final_content
+
+
+def _openai_chat_with_tools(
+    full_messages: list[dict[str, Any]],
+    tools: list[dict[str, Any]],
+    model: str,
+    temperature: float = 0.0,
+) -> ChatToolResult:
+    base_url = _RUNTIME_LLM_CONFIG["openai_base_url"] or settings.openai_base_url
+    api_key = _RUNTIME_LLM_CONFIG["openai_api_key"] or settings.openai_api_key
+    safe_messages = _sanitize_messages_for_remote(full_messages, base_url)
+    has_raw_tool = any(m.get("role") == "tool" and not m.get("tool_call_id") for m in safe_messages)
+    normalized_msgs = _inject_prompt_guided_tools(safe_messages, tools if has_raw_tool else []) if has_raw_tool else safe_messages
+    payload: dict[str, Any] = {
+        "model": model,
+        "messages": normalized_msgs,
+        "temperature": temperature,
+        "stream": False,
+    }
+    if tools and not has_raw_tool:
+        payload["tools"] = tools
+
+    t0 = time.perf_counter()
+
+    def _call():
+        with _make_openai_client(base_url, api_key) as client:
+            r = client.post("/chat/completions", json=payload)
+            if r.status_code in (400, 422) and "tools" in payload:
+                logger.info("Model '%s' rejected native tools (%d); falling back to prompt-guided tool calls", model, r.status_code)
+                fallback_payload = {
+                    "model": model,
+                    "messages": _inject_prompt_guided_tools(safe_messages, tools),
+                    "temperature": temperature,
+                    "stream": False,
+                }
+                r_fb = client.post("/chat/completions", json=fallback_payload)
+                r_fb.raise_for_status()
+                return r_fb.json()
+            r.raise_for_status()
+            return r.json()
+
+    data = _retry(_call, attempts=settings.ollama_retries, delay=settings.ollama_retry_delay)
+    latency_ms = (time.perf_counter() - t0) * 1000
+    choice = (data.get("choices") or [{}])[0]
+    msg = choice.get("message", {})
+    parsed_calls: list[ToolCall] = []
+    for tc in msg.get("tool_calls") or []:
+        fn = tc.get("function", {})
+        args_raw = fn.get("arguments", {})
+        if isinstance(args_raw, str):
+            try:
+                args_raw = json.loads(args_raw)
+            except json.JSONDecodeError:
+                args_raw = {}
+        parsed_calls.append(ToolCall(name=fn.get("name", ""), arguments=args_raw if isinstance(args_raw, dict) else {}))
+
+    final_content = msg.get("content") or None
+    if not parsed_calls and final_content:
+        parsed_calls, final_content = _parse_text_tool_calls(final_content)
+
+    usage = data.get("usage", {})
+    return ChatToolResult(
+        tool_calls=parsed_calls,
+        final_content=final_content,
+        model=data.get("model", model),
+        latency_ms=latency_ms,
+        token_count=int(usage.get("completion_tokens", 0)),
+    )
+
+
 def stream_chat(
     messages: list[dict[str, str]],
     model: str | None = None,
     temperature: float = 0.7,
     system: str | None = None,
+    provider: str | None = None,
 ) -> Generator[str, None, None]:
     """
-    Yield response tokens as they arrive (streaming mode).
-
-    Args:
-        messages:    Conversation history.
-        model:       Model override.
-        temperature: Sampling temperature.
-        system:      Optional system prompt.
-
-    Yields:
-        str — individual token strings.
+    Yield response tokens as they arrive (streaming mode) for Ollama or OpenAI-compatible backends.
     """
-    _model = model or settings.model_main
+    _model = model or active_model("main")
     full_messages: list[dict] = []
     if system:
         full_messages.append({"role": "system", "content": system})
     full_messages.extend(messages)
+
+    if _active_provider(provider) == "openai_compatible":
+        base_url = _RUNTIME_LLM_CONFIG["openai_base_url"] or settings.openai_base_url
+        api_key = _RUNTIME_LLM_CONFIG["openai_api_key"] or settings.openai_api_key
+        safe_messages = _sanitize_messages_for_remote(full_messages, base_url)
+        payload = {
+            "model": _model,
+            "messages": safe_messages,
+            "temperature": temperature,
+            "stream": True,
+        }
+        with _make_openai_client(base_url, api_key) as client:
+            with client.stream("POST", "/chat/completions", json=payload) as resp:
+                resp.raise_for_status()
+                for line in resp.iter_lines():
+                    if not line or not line.startswith("data:"):
+                        continue
+                    data_str = line[5:].strip()
+                    if data_str == "[DONE]":
+                        break
+                    chunk = json.loads(data_str)
+                    delta = ((chunk.get("choices") or [{}])[0]).get("delta", {})
+                    token = delta.get("content", "")
+                    if token:
+                        yield token
+        return
 
     payload = {
         "model": _model,
@@ -384,8 +873,61 @@ def is_ollama_alive() -> bool:
         return False
 
 
-def list_models() -> list[str]:
-    """Return the names of all locally-pulled models."""
+def vision_chat(
+    image_bytes: bytes,
+    prompt: str,
+    model: str | None = None,
+    temperature: float = 0.2,
+) -> tuple[str, str]:
+    """Send an image + prompt to the active OpenAI-compatible vision model (e.g. NVIDIA NIM)."""
+    import base64
+    base_url = _RUNTIME_LLM_CONFIG["openai_base_url"] or settings.openai_base_url
+    api_key = _RUNTIME_LLM_CONFIG["openai_api_key"] or settings.openai_api_key
+    chosen = model or select_model_for_task(prompt, task_type="vision")
+    b64_img = base64.b64encode(image_bytes).decode("ascii")
+    payload = {
+        "model": chosen,
+        "messages": [
+            {
+                "role": "user",
+                "content": [
+                    {"type": "text", "text": prompt},
+                    {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{b64_img}"}},
+                ],
+            }
+        ],
+        "temperature": temperature,
+        "max_tokens": 1024,
+    }
+    def _call():
+        with _make_openai_client(base_url, api_key) as client:
+            r = client.post("/chat/completions", json=payload)
+            r.raise_for_status()
+            return r.json()
+    data = _retry(_call, attempts=settings.ollama_retries, delay=settings.ollama_retry_delay)
+    content = (data.get("choices") or [{}])[0].get("message", {}).get("content", "") or ""
+    return content.strip(), data.get("model", chosen)
+
+
+def list_models(provider: str | None = None) -> list[str]:
+    """Return available model names for the active (or specified) backend."""
+    active_prov = _active_provider(provider)
+    if active_prov == "openai_compatible":
+        base_url = _RUNTIME_LLM_CONFIG["openai_base_url"] or settings.openai_base_url
+        api_key = _RUNTIME_LLM_CONFIG["openai_api_key"] or settings.openai_api_key
+        try:
+            with _make_openai_client(base_url, api_key) as client:
+                r = client.get("/models")
+                r.raise_for_status()
+                ids = [m["id"] for m in r.json().get("data", []) if m.get("id")]
+                if ids:
+                    return sorted(ids)
+        except Exception as exc:
+            logger.debug("OpenAI-compatible /models lookup failed (%s); returning curated defaults", exc)
+        if "nvidia.com" in base_url:
+            return list(CURATED_NVIDIA_MODELS)
+        return [active_model("main")]
+
     with _make_client() as client:
         r = client.get("/api/tags")
         r.raise_for_status()

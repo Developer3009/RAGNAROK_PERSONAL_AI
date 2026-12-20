@@ -18,7 +18,7 @@
 [![Local LLM Ollama](https://img.shields.io/badge/LLM-Ollama%20Local-black.svg?logo=ollama&logoColor=white)](https://ollama.ai)
 [![FastAPI Dashboard](https://img.shields.io/badge/Web%20UI-FastAPI%20%2B%20Glassmorphic-009688.svg)](http://localhost:8000)
 [![Privacy 100%](https://img.shields.io/badge/Privacy-100%25%20On--Device-brightgreen.svg)](#privacy--security)
-[![Tests Passing](https://img.shields.io/badge/Tests-122%2F122%20Passing-success.svg)](tests/)
+[![Tests Passing](https://img.shields.io/badge/Tests-586%20Passing-success.svg)](tests/)
 
 </div>
 
@@ -382,6 +382,17 @@ Open `config.toml` in any text editor and change `default_model` to any model in
 
 ### Q: How do I delete my memories or reset?
 Simply delete the file `db/ragnarok_memory.db`. Ragnarok will automatically create a fresh, clean database on its next run.
+
+---
+
+## ✨ Latest Upgrades
+
+- **Provider Flexibility & Task-Aware Routing**: Supports local **Ollama** (default) and any **OpenAI-compatible endpoint** (e.g., **NVIDIA NIM** free API via `.env`) with task-aware routing across vision, deep reasoning, coding, summarization, fast short queries, translation, and 2048-dim embeddings (`/api/models/available`, optional `/api/voice/omni-chat`).
+- **Voice Experience & Wake Word `"June"`**: Browser-first `window.speechSynthesis` output with `/api/voice/speak` fallback, serialized `pyttsx3` and `faster-whisper` locks to prevent concurrent crashes, wake word `"June"` with a 5-minute hands-free session, local Whisper wake polling fallback, echo-filtered barge-in, and idle/listening/thinking/speaking 3D core states.
+- **Persistent Live Browser Control (`web_agent`)**: Visible Chrome session with Set-of-Mark element indexing, multi-step actions (`click`, `type_text`, `scroll`, `press_key`, `wait`, `new_tab`, `switch_tab`, `extract_text`), and a zero-LLM fast path for common media/page controls.
+- **Multimodal Vision & Media Summarizer**: Live screen analysis with clickable suggestions and execution (`POST /api/vision/screen-suggest`, `/api/vision/screen-act`), plus local `faster-whisper` + PyAV transcription and summarization (`POST /api/media/summarize`, `ragnarok/skills/video_summarizer.py`).
+- **Expanded Subsystems**: Multi-session management (`ragnarok/agent/sessions.py`), local RAG (`ragnarok/memory/rag.py`, `rag_search`), automations (`ragnarok/triggers/automations.py`, `automation_manager`), sandboxed Python execution (`code_interpreter`), email client (`email_client`), channel bridge (`ragnarok/channels/`), desktop tray (`ragnarok/desktop/`), hardware onboarding (`ragnarok/onboarding.py`), and Docker (`Dockerfile`, `docker-compose.yml`).
+- **Knowledge Graph & Verification**: Graphify knowledge graph in `graphify-out/` (synced to `.planning/graphs/`), and **586 passing tests** (`pytest -m "not integration"`).
 
 ---
 

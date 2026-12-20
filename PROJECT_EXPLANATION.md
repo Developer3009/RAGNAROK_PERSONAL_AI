@@ -14,7 +14,7 @@ Ragnarok was conceived and engineered specifically to satisfy the research propo
 2. **Contextual Amnesia** $\rightarrow$ Solved via **dual-layer memory** (Episodic Saga-log + Semantic Vector Memory in SQLite) with automatic fact extraction and sub-20ms cosine recall.
 3. **Siloed & Ephemeral Execution** $\rightarrow$ Solved via an **autonomous multi-step ReAct planning engine** and sandboxed skill system with self-correction and cross-application bridges.
 
-Every single **Functional Requirement (FR1.1 – FR4.2)** and **Non-Functional Requirement (NFR1.1 – NFR4.3)** is implemented in working Python code, backed by 122 passing automated test suites.
+Every single **Functional Requirement (FR1.1 – FR4.2)** and **Non-Functional Requirement (NFR1.1 – NFR4.3)** is implemented in working Python code, backed by **586 passing automated tests** (non-integration suite).
 
 ---
 
@@ -222,7 +222,7 @@ Solvers_Squad_PS1/
 ├── data/                        # User documents and inbox
 ├── db/                          # SQLite local memory storage
 ├── logs/                        # HMAC audit logs
-├── tests/                       # 122 automated test suites
+├── tests/                       # 586+ automated tests (unit, E2E, upgrades)
 ├── PROBLEM_STATEMENT.md         # Research proposal & problem definition
 ├── SYSTEM_ARCHITECTURE.md       # Technical architecture specification
 ├── PROJECT_EXPLANATION.md       # (THIS FILE) Plain-language complete guide

@@ -13,7 +13,9 @@ from __future__ import annotations
 
 import base64
 import io
+import json
 import logging
+import re
 import time
 from typing import Any
 
@@ -72,6 +74,45 @@ def analyze_screen_frame(
     model = vision_model.strip() or "llava"
 
     meta = get_screen_metadata(image_bytes)
+
+    from ragnarok import llm  # late import
+    if llm._active_provider() == "openai_compatible":
+        chosen_model = model if model not in ("llava", "minicpm-v", "llama3.2-vision", "") else llm.select_model_for_task(prompt, task_type="vision")
+        try:
+            answer, used_model = llm.vision_chat(image_bytes, prompt, model=chosen_model)
+            latency_ms = (time.perf_counter() - t0) * 1000.0
+            return {
+                "answer": answer,
+                "model": used_model,
+                "latency_ms": round(latency_ms, 1),
+                "metadata": meta,
+                "status": "success",
+            }
+        except Exception as exc:
+            # Fallback to fast NIM vision model if primary vision model fails
+            fallback_vlm = llm.NVIDIA_TASK_MODELS.get("vision_fast", "google/gemma-3-12b-it")
+            if chosen_model != fallback_vlm:
+                try:
+                    answer, used_model = llm.vision_chat(image_bytes, prompt, model=fallback_vlm)
+                    latency_ms = (time.perf_counter() - t0) * 1000.0
+                    return {
+                        "answer": answer,
+                        "model": used_model,
+                        "latency_ms": round(latency_ms, 1),
+                        "metadata": meta,
+                        "status": "success",
+                    }
+                except Exception:
+                    pass
+            latency_ms = (time.perf_counter() - t0) * 1000.0
+            return {
+                "answer": f"Vision analysis error: {exc}",
+                "model": chosen_model,
+                "latency_ms": round(latency_ms, 1),
+                "metadata": meta,
+                "status": "error",
+            }
+
     b64_image = base64.b64encode(image_bytes).decode("ascii")
 
     payload = {
@@ -137,3 +178,60 @@ def analyze_screen_frame(
             "metadata": meta,
             "status": "error",
         }
+
+
+def analyze_screen_and_suggest_actions(
+    image_bytes: bytes,
+    user_goal: str = "",
+    vision_model: str = "",
+) -> dict[str, Any]:
+    """
+    Inspect the shared screen to extract live context (app, URL, content) and
+    propose concrete actionable suggestions that can be executed via web_agent.
+    """
+    goal_line = f"User goal: {user_goal.strip()}\n" if user_goal.strip() else ""
+    prompt = (
+        f"{goal_line}"
+        "Analyze this shared screen image and respond ONLY with valid JSON:\n"
+        "{\n"
+        '  "context_summary": "<2-3 sentences describing what app/site/video/code is open and happening>",\n'
+        '  "detected_url": "<URL if visible on screen, or empty string>",\n'
+        '  "suggestions": [\n'
+        '    "<short actionable next step 1 (e.g. Play the first video / Like & Subscribe / Fix error)>",\n'
+        '    "<short actionable next step 2>",\n'
+        '    "<short actionable next step 3>"\n'
+        "  ],\n"
+        '  "recommended_web_task": "<single executable browser instruction if user wants action, or empty string>"\n'
+        "}"
+    )
+    res = analyze_screen_frame(image_bytes, question=prompt, vision_model=vision_model or "llava")
+    raw = str(res.get("answer", "")).strip()
+
+    parsed: dict[str, Any] = {}
+    if raw:
+        candidate = raw
+        if "```" in raw:
+            for part in raw.split("```"):
+                if "{" in part:
+                    candidate = part.strip().lstrip("json").strip()
+                    break
+        try:
+            parsed = json.loads(candidate)
+        except Exception:
+            m = re.search(r"\{.*\}", raw, re.DOTALL)
+            if m:
+                try:
+                    parsed = json.loads(m.group(0))
+                except Exception:
+                    parsed = {}
+
+    return {
+        "status": res.get("status", "error"),
+        "model": res.get("model", ""),
+        "latency_ms": res.get("latency_ms", 0.0),
+        "context_summary": str(parsed.get("context_summary") or raw),
+        "detected_url": str(parsed.get("detected_url") or ""),
+        "suggestions": list(parsed.get("suggestions") or []),
+        "recommended_web_task": str(parsed.get("recommended_web_task") or ""),
+        "metadata": res.get("metadata", {}),
+    }

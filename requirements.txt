@@ -11,6 +11,9 @@ pydantic>=2.7
 # Numerics & Embeddings Vector Math
 numpy>=1.26
 
+# Document RAG Parsing (PDF)
+pypdf>=4.0
+
 # Security & Encryption (AES-128 Fernet & HMAC)
 cryptography>=42.0
 

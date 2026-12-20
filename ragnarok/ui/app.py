@@ -38,7 +38,7 @@ from typing import Any, List, Optional
 import psutil
 from fastapi import Depends, FastAPI, HTTPException, Header, Query, Request, WebSocket, WebSocketDisconnect, status
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import HTMLResponse, JSONResponse, Response
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from starlette.middleware.base import BaseHTTPMiddleware
@@ -46,17 +46,25 @@ from starlette.middleware.base import BaseHTTPMiddleware
 from ragnarok import llm
 from ragnarok.agent.email_scheduler import EmailScheduler
 from ragnarok.agent.loop import AgentLoop, AgentResult
+from ragnarok.agent.sessions import SessionManager, extract_artifacts
 from ragnarok.agent.swarm import SwarmOrchestrator, SwarmResult
+from ragnarok.channels.bridge import ChannelMessage, get_channel_bridge
 from ragnarok.config import settings
 from ragnarok.memory.agenda import CalendarEvent, TodoTask, get_agenda_db
+from ragnarok.memory.knowledge_graph import get_kg
+from ragnarok.memory.rag import get_rag_store
 from ragnarok.memory.recall import MemoryStore
+from ragnarok.onboarding import get_onboarding_status
 from ragnarok.safety.approval import ApprovalDecision, ApprovalManager, ApprovalStatus
 from ragnarok.safety.audit_integrity import get_audit_signer
 from ragnarok.safety.csrf_guard import require_local_origin
 from ragnarok.safety.input_guard import InputValidator, check_ip_rate_limit
 from ragnarok.safety.permissions import PermissionManager
+from ragnarok.safety.sandbox import PathSandbox, SandboxViolation
 from ragnarok.safety.token_rotation import get_rotator
+from ragnarok.skills.code_interpreter import get_artifacts_root
 from ragnarok.skills.registry import SkillRegistry, registry as default_registry
+from ragnarok.triggers.automations import AutomationManager, get_automation_manager
 from ragnarok.vision.screen_analyzer import analyze_screen_frame, get_screen_metadata
 
 logger = logging.getLogger(__name__)
@@ -186,6 +194,31 @@ class AppState:
             memory_fn=lambda q: self.store.recall_as_prompt(q),
             enable_speculative=False,
         )
+        self.sessions = SessionManager(
+            registry=self.registry,
+            approval_cb=lambda tool, args: self.approval_manager.request_approval(
+                tool_name=tool, args=args
+            ).is_approved,
+            memory_fn=lambda q: self.store.recall_as_prompt(q),
+        )
+        self.rag = get_rag_store()
+        self.channels = get_channel_bridge()
+        self.channels.set_handler(self._handle_channel_message)
+        self.automations = AutomationManager(
+            agent_factory=lambda: AgentLoop(
+                registry=self.registry,
+                approval_cb=lambda tool, args: self.approval_manager.request_approval(
+                    tool_name=tool, args=args
+                ).is_approved,
+                memory_fn=lambda q: self.store.recall_as_prompt(q),
+            ),
+            memory_store=self.store,
+            channel_bridge=self.channels,
+        )
+
+    def _handle_channel_message(self, msg: ChannelMessage) -> str:
+        res = self.agent.chat(f"[{msg.channel}:{msg.sender_name or msg.sender_id}] {msg.text}")
+        return res.answer
 
 
 state = AppState()
@@ -248,6 +281,58 @@ app.add_middleware(SecurityHeadersMiddleware)
 # ── Pydantic Request Models ───────────────────────────────────────────────────
 class ChatRequest(BaseModel):
     message: str = Field(..., min_length=1, description="User prompt message")
+    session_id: Optional[str] = None
+    model: Optional[str] = None
+
+
+class SessionCreateRequest(BaseModel):
+    title: str = "New Session"
+    workspace_path: str = ""
+    model_override: str = ""
+
+
+class SessionUpdateRequest(BaseModel):
+    title: Optional[str] = None
+    workspace_path: Optional[str] = None
+
+
+class RAGIngestPathRequest(BaseModel):
+    path: str = Field(..., min_length=1)
+
+
+class RAGUploadRequest(BaseModel):
+    file_name: str = Field(..., min_length=1)
+    content_base64: Optional[str] = None
+    text_content: Optional[str] = None
+
+
+class ProviderConfigRequest(BaseModel):
+    provider: Optional[str] = None
+    openai_base_url: Optional[str] = None
+    openai_api_key: Optional[str] = None
+    model_main: Optional[str] = None
+    model_small: Optional[str] = None
+    model_code: Optional[str] = None
+    model_vision: Optional[str] = None
+
+
+class ClipboardAskRequest(BaseModel):
+    text: str = Field(..., min_length=1)
+    session_id: Optional[str] = None
+
+
+class AutomationNLRequest(BaseModel):
+    instruction: str = Field(..., min_length=3)
+
+
+class AutomationCreateRequest(BaseModel):
+    name: str = Field(..., min_length=1)
+    prompt_template: str = Field(..., min_length=1)
+    trigger_type: str = "manual"
+    schedule_spec: str = ""
+    output_target: str = "log"
+    output_path: str = ""
+    local_only: bool = True
 
 
 class MemoryCreateRequest(BaseModel):
@@ -289,18 +374,17 @@ def get_system_status(_: str = Depends(verify_token)) -> dict[str, Any]:
         ram_used = 0.0
         ram_total = 0.0
 
+    prov_status = llm.get_provider_status()
     return {
         "status": "online",
         "uptime_seconds": round(time.time() - START_TIME, 1),
         "cpu_percent": cpu_pct,
         "ram_used_mb": ram_used,
         "ram_total_mb": ram_total,
-        "models": {
-            "main": settings.model_main,
-            "small": settings.model_small,
-            "embed": settings.model_embed,
-        },
+        "provider": prov_status["provider"],
+        "models": prov_status["models"],
         "ollama_url": settings.ollama_url,
+        "openai_base_url": prov_status["openai_base_url"],
         "active_role": settings.active_role,
         "memory_count": state.store.count(),
         "allowed_folders": [str(f) for f in settings.allowed_folders],
@@ -326,8 +410,26 @@ def chat_with_agent(
         raise HTTPException(status_code=422, detail=str(exc))
 
     t0 = time.perf_counter()
-    res: AgentResult = state.agent.chat(safe_message)
+    active_agent = state.agent
+    if req.session_id:
+        try:
+            active_agent = state.sessions.get_agent(req.session_id)
+            state.sessions.append_message(req.session_id, "user", safe_message)
+        except KeyError:
+            raise HTTPException(status_code=404, detail=f"Session '{req.session_id}' not found")
+
+    res: AgentResult = active_agent.chat(safe_message, model=req.model) if req.model else active_agent.chat(safe_message)
     latency_ms = (time.perf_counter() - t0) * 1000
+    artifacts = extract_artifacts(res.answer)
+
+    if req.session_id:
+        state.sessions.append_message(
+            req.session_id,
+            "assistant",
+            res.answer,
+            tool_calls=res.tool_calls_made,
+            artifacts=artifacts,
+        )
 
     plan_data = None
     if res.plan:
@@ -340,10 +442,12 @@ def chat_with_agent(
 
     trace_entry = {
         "timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        "session_id": req.session_id,
         "user_query": safe_message,
         "answer": res.answer,
         "steps_taken": res.steps_taken,
         "tool_calls": res.tool_calls_made,
+        "artifacts": artifacts,
         "latency_ms": round(latency_ms, 1),
         "plan": plan_data,
         "stopped_early": res.stopped_early,
@@ -354,6 +458,70 @@ def chat_with_agent(
     signed = _audit_signer.sign_entry(trace_entry)
     logger.debug("Audit signed entry len=%d", len(signed))
     return trace_entry
+
+
+@app.post("/api/chat/stream")
+def chat_with_agent_stream(
+    req: ChatRequest,
+    request: Request,
+    _: str = Depends(verify_token),
+    _ip: None = Depends(check_ip_rate_limit),
+    _origin: None = Depends(require_local_origin),
+):
+    """Server-Sent Events (SSE) streaming chat endpoint."""
+    try:
+        safe_message = InputValidator.validate_chat_message(req.message)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
+
+    active_agent = state.agent
+    if req.session_id:
+        try:
+            active_agent = state.sessions.get_agent(req.session_id)
+            state.sessions.append_message(req.session_id, "user", safe_message)
+        except KeyError:
+            raise HTTPException(status_code=404, detail=f"Session '{req.session_id}' not found")
+
+    def _event_generator():
+        t0 = time.perf_counter()
+        try:
+            stream_iter = active_agent.chat_stream(safe_message, model=req.model) if req.model else active_agent.chat_stream(safe_message)
+            for ev in stream_iter:
+                ev_type = ev.get("event", "message")
+                if ev_type == "done":
+                    res: AgentResult = ev["result"]
+                    latency_ms = round((time.perf_counter() - t0) * 1000, 1)
+                    artifacts = extract_artifacts(res.answer)
+                    if req.session_id:
+                        state.sessions.append_message(
+                            req.session_id,
+                            "assistant",
+                            res.answer,
+                            tool_calls=res.tool_calls_made,
+                            artifacts=artifacts,
+                        )
+                    payload = {
+                        "session_id": req.session_id,
+                        "answer": res.answer,
+                        "steps_taken": res.steps_taken,
+                        "tool_calls": res.tool_calls_made,
+                        "artifacts": artifacts,
+                        "latency_ms": latency_ms,
+                        "stopped_early": res.stopped_early,
+                    }
+                    trace_store.add_record({
+                        "timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                        "user_query": safe_message,
+                        **payload,
+                        "agent": "loop",
+                    })
+                    yield f"event: done\ndata: {json.dumps(payload)}\n\n"
+                else:
+                    yield f"event: {ev_type}\ndata: {json.dumps(ev.get('data', {}))}\n\n"
+        except Exception as exc:
+            yield f"event: error\ndata: {json.dumps({'error': str(exc)})}\n\n"
+
+    return StreamingResponse(_event_generator(), media_type="text/event-stream")
 
 
 # ── Swarm Chat Endpoint (Innovation #4) ───────────────────────────────────────
@@ -458,6 +626,20 @@ class VoiceSpeakRequest(BaseModel):
     text: str = Field(..., min_length=1, description="Text to speak aloud")
 
 
+class VoiceTranscribeRequest(BaseModel):
+    audio_base64: str = Field(..., min_length=8, description="Base64 or data-URL encoded audio (WebM/WAV/OGG)")
+    model_size: str = "base"
+    language: str = ""
+
+
+class OmniAudioChatRequest(BaseModel):
+    audio_base64: str = Field(..., min_length=8)
+    audio_format: str = "wav"
+    prompt: str = "Respond naturally to the spoken user audio."
+    model: Optional[str] = None
+    base_url: Optional[str] = None
+
+
 @app.post("/api/voice/listen")
 def voice_listen_api(
     duration_sec: float = 5.0,
@@ -468,10 +650,58 @@ def voice_listen_api(
     from ragnarok.skills import voice_listen
     try:
         transcript = voice_listen.run({"duration_sec": duration_sec})
+        lower_t = (transcript or "").lower()
+        if lower_t.startswith(("error:", "audio recording failed:", "transcription failed:")):
+            return {"status": "error", "detail": transcript, "transcript": ""}
         return {"status": "success", "transcript": transcript}
     except Exception as exc:
         logger.error("voice_listen_api error: %s", exc)
         return {"status": "error", "detail": str(exc), "transcript": ""}
+
+
+@app.post("/api/voice/transcribe")
+def voice_transcribe_api(
+    req: VoiceTranscribeRequest,
+    _: str = Depends(verify_token),
+    _origin: None = Depends(require_local_origin),
+) -> dict[str, Any]:
+    """Transcribe browser-recorded microphone audio (WebM/WAV/OGG) via local Whisper."""
+    from ragnarok.skills import voice_listen
+    try:
+        raw_b64 = req.audio_base64.split(",", 1)[1] if "," in req.audio_base64 else req.audio_base64
+        audio_bytes = base64.b64decode(raw_b64)
+        transcript = voice_listen.transcribe_audio_bytes(
+            audio_bytes,
+            model_size=req.model_size or "base",
+            language=req.language.strip() or None,
+        )
+        return {"status": "success", "transcript": transcript}
+    except Exception as exc:
+        logger.error("voice_transcribe_api error: %s", exc)
+        return {"status": "error", "detail": str(exc), "transcript": ""}
+
+
+@app.post("/api/voice/omni-chat")
+def voice_omni_chat_api(
+    req: OmniAudioChatRequest,
+    _: str = Depends(verify_token),
+    _origin: None = Depends(require_local_origin),
+) -> dict[str, Any]:
+    """Direct audio-to-text / audio-to-audio turn for vLLM-Omni (e.g. fishaudio/realtime1-mini-thinker or higurashi-ai/Haru-4B)."""
+    try:
+        raw_b64 = req.audio_base64.split(",", 1)[1] if "," in req.audio_base64 else req.audio_base64
+        audio_bytes = base64.b64decode(raw_b64)
+        out = llm.audio_chat(
+            audio_bytes,
+            audio_format=req.audio_format,
+            prompt=req.prompt,
+            model=req.model,
+            base_url=req.base_url,
+        )
+        return {"status": "success", **out}
+    except Exception as exc:
+        logger.error("voice_omni_chat_api error: %s", exc)
+        return {"status": "error", "detail": str(exc), "text": "", "audio_base64": ""}
 
 
 @app.post("/api/voice/speak")
@@ -921,6 +1151,109 @@ def get_screen_status(_: str = Depends(verify_token)) -> dict[str, Any]:
     }
 
 
+class ScreenActRequest(BaseModel):
+    task: str = Field(..., min_length=1, max_length=2000)
+    url: Optional[str] = ""
+    vision_model: Optional[str] = ""
+
+
+class MediaSummarizeRequest(BaseModel):
+    audio_base64: Optional[str] = None
+    record_seconds: Optional[float] = 10.0
+    prompt: Optional[str] = ""
+    model_size: Optional[str] = "base"
+
+
+def _resolve_screen_bytes(image_base64: str | None = None) -> bytes:
+    if image_base64:
+        raw_b64 = image_base64.split(",", 1)[1] if "," in image_base64 else image_base64
+        image_bytes = base64.b64decode(raw_b64)
+        meta = get_screen_metadata(image_bytes)
+        _latest_screen_frame["image_bytes"] = image_bytes
+        _latest_screen_frame["timestamp"] = time.time()
+        _latest_screen_frame["width"] = meta.get("width", 0)
+        _latest_screen_frame["height"] = meta.get("height", 0)
+        _latest_screen_frame["format"] = meta.get("format", "PNG")
+        _latest_screen_frame["source"] = "browser_share"
+        return image_bytes
+    if _latest_screen_frame.get("image_bytes") and (time.time() - _latest_screen_frame.get("timestamp", 0) < 60):
+        return _latest_screen_frame["image_bytes"]
+    from ragnarok.skills.capture_screen import _capture_screenshot
+    return _capture_screenshot(1)
+
+
+@app.post("/api/vision/screen-suggest")
+def screen_suggest_api(
+    body: ScreenAnalyzeRequest,
+    _: str = Depends(verify_token),
+    _origin: None = Depends(require_local_origin),
+) -> dict[str, Any]:
+    """Inspect the shared screen context and return actionable suggestions + web_agent task."""
+    from ragnarok.vision.screen_analyzer import analyze_screen_and_suggest_actions
+    try:
+        image_bytes = _resolve_screen_bytes(body.image_base64)
+        return analyze_screen_and_suggest_actions(
+            image_bytes=image_bytes,
+            user_goal=body.question or "",
+            vision_model=body.vision_model or "",
+        )
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Screen suggestion failed: {exc}")
+
+
+@app.post("/api/vision/screen-act")
+def screen_act_api(
+    body: ScreenActRequest,
+    _: str = Depends(verify_token),
+    _origin: None = Depends(require_local_origin),
+) -> dict[str, Any]:
+    """Execute an action in the live browser based on the shared screen context."""
+    from ragnarok.skills import web_agent
+    from ragnarok.vision.screen_analyzer import analyze_screen_and_suggest_actions
+    context_summary = ""
+    detected_url = (body.url or "").strip()
+    try:
+        image_bytes = _resolve_screen_bytes(None)
+        vis = analyze_screen_and_suggest_actions(image_bytes, user_goal=body.task, vision_model=body.vision_model or "")
+        context_summary = vis.get("context_summary", "")
+        if not detected_url:
+            detected_url = vis.get("detected_url", "")
+    except Exception:
+        pass
+    target_url = detected_url or ("current" if web_agent.is_live_browser_active() else "https://www.google.com")
+    full_task = f"{body.task}\nCurrent screen context: {context_summary}" if context_summary else body.task
+    result = web_agent.run_live({"task": full_task, "url": target_url, "max_steps": 12})
+    return {"status": "success", "result": result, "context_summary": context_summary, "url": target_url}
+
+
+@app.post("/api/media/summarize")
+def media_summarize_api(
+    body: MediaSummarizeRequest,
+    _: str = Depends(verify_token),
+    _origin: None = Depends(require_local_origin),
+) -> dict[str, Any]:
+    """Record live audio or transcribe an uploaded video/audio file via Whisper and summarize."""
+    from ragnarok.skills import video_summarizer
+    try:
+        if body.audio_base64:
+            raw_b64 = body.audio_base64.split(",", 1)[1] if "," in body.audio_base64 else body.audio_base64
+            raw_bytes = base64.b64decode(raw_b64)
+            return video_summarizer.summarize_media_bytes(
+                raw_bytes=raw_bytes,
+                prompt=body.prompt or "",
+                model_size=body.model_size or "base",
+            )
+        out = video_summarizer.run({
+            "record_seconds": body.record_seconds or 10.0,
+            "prompt": body.prompt or "",
+            "model_size": body.model_size or "base",
+        })
+        return {"status": "success", "summary": out, "transcript": ""}
+    except Exception as exc:
+        logger.error("media_summarize_api error: %s", exc)
+        return {"status": "error", "summary": str(exc), "transcript": ""}
+
+
 
 # ── Approvals Endpoint ────────────────────────────────────────────────────────
 @app.get("/api/approvals")
@@ -1054,6 +1387,311 @@ def get_session_token(_origin: None = Depends(require_local_origin)) -> dict[str
     """Returns the active security token to verified local browser sessions."""
     current_tok = _rotator.active_token if _rotator else ACTIVE_TOKEN
     return {"token": current_tok}
+
+
+# ── Multi-Session Workspaces API ──────────────────────────────────────────────
+@app.get("/api/sessions")
+def list_sessions(_: str = Depends(verify_token)) -> dict[str, Any]:
+    return {"sessions": state.sessions.list_sessions()}
+
+
+@app.post("/api/sessions")
+def create_session(req: SessionCreateRequest, _: str = Depends(verify_token)) -> dict[str, Any]:
+    sess = state.sessions.create_session(
+        title=req.title,
+        workspace_path=req.workspace_path,
+        model_override=req.model_override,
+    )
+    return {"session": sess}
+
+
+@app.get("/api/sessions/{session_id}")
+def get_session_detail(session_id: str, _: str = Depends(verify_token)) -> dict[str, Any]:
+    sess = state.sessions.get_session(session_id)
+    if not sess:
+        raise HTTPException(status_code=404, detail="Session not found")
+    return {"session": sess, "messages": state.sessions.get_messages(session_id)}
+
+
+@app.put("/api/sessions/{session_id}")
+def update_session_detail(
+    session_id: str,
+    req: SessionUpdateRequest,
+    _: str = Depends(verify_token),
+) -> dict[str, Any]:
+    sess = state.sessions.update_session(session_id, title=req.title, workspace_path=req.workspace_path)
+    if not sess:
+        raise HTTPException(status_code=404, detail="Session not found")
+    return {"session": sess}
+
+
+@app.delete("/api/sessions/{session_id}")
+def delete_session_detail(session_id: str, _: str = Depends(verify_token)) -> dict[str, Any]:
+    ok = state.sessions.delete_session(session_id)
+    if not ok:
+        raise HTTPException(status_code=404, detail="Session not found")
+    return {"status": "deleted", "session_id": session_id}
+
+
+# ── Hybrid Document & Codebase RAG API ────────────────────────────────────────
+@app.get("/api/rag/documents")
+def list_rag_documents(_: str = Depends(verify_token)) -> dict[str, Any]:
+    return {"documents": state.rag.list_documents()}
+
+
+@app.post("/api/rag/ingest")
+def ingest_rag_path(req: RAGIngestPathRequest, _: str = Depends(verify_token)) -> dict[str, Any]:
+    sandbox = PathSandbox(allowed_dirs=settings.allowed_folders)
+    try:
+        safe_path = sandbox.validate(req.path, must_exist=True)
+    except SandboxViolation as exc:
+        raise HTTPException(status_code=403, detail=str(exc))
+    if safe_path.is_dir():
+        return state.rag.ingest_directory(safe_path)
+    return state.rag.ingest_file(safe_path)
+
+
+@app.post("/api/rag/upload")
+def upload_rag_document(req: RAGUploadRequest, _: str = Depends(verify_token)) -> dict[str, Any]:
+    safe_name = Path(req.file_name).name
+    if not safe_name:
+        raise HTTPException(status_code=400, detail="Invalid file_name")
+    if req.content_base64:
+        raw_b64 = req.content_base64.split(",", 1)[1] if "," in req.content_base64 else req.content_base64
+        data = base64.b64decode(raw_b64)
+        dest_dir = settings.knowledge_dir / "uploads"
+        dest_dir.mkdir(parents=True, exist_ok=True)
+        dest_path = dest_dir / safe_name
+        dest_path.write_bytes(data)
+        return state.rag.ingest_file(dest_path, force=True)
+    if req.text_content is not None:
+        ext = Path(safe_name).suffix.lstrip(".") or "txt"
+        return state.rag.ingest_text(safe_name, req.text_content, file_type=ext)
+    raise HTTPException(status_code=400, detail="Provide either content_base64 or text_content")
+
+
+@app.get("/api/rag/search")
+def search_rag_documents(
+    query: str = Query(..., min_length=1),
+    top_k: int = 6,
+    _: str = Depends(verify_token),
+) -> dict[str, Any]:
+    hits = state.rag.search(query, top_k=min(max(top_k, 1), 20))
+    return {
+        "query": query,
+        "hits": [
+            {
+                "chunk_id": h.chunk_id,
+                "doc_id": h.doc_id,
+                "file_name": h.file_name,
+                "locator": h.locator,
+                "citation": h.citation,
+                "text": h.text,
+                "score": h.score,
+                "vector_score": h.vector_score,
+                "keyword_score": h.keyword_score,
+            }
+            for h in hits
+        ],
+    }
+
+
+@app.delete("/api/rag/documents/{doc_id}")
+def delete_rag_document(doc_id: str, _: str = Depends(verify_token)) -> dict[str, Any]:
+    if not state.rag.delete_document(doc_id):
+        raise HTTPException(status_code=404, detail="Document not found")
+    return {"status": "deleted", "doc_id": doc_id}
+
+
+# ── Generated Artifacts Serving ───────────────────────────────────────────────
+@app.get("/api/artifacts/{run_id}/{filename}")
+def get_generated_artifact(run_id: str, filename: str, _: str = Depends(verify_token)):
+    root = get_artifacts_root().resolve()
+    target = (root / Path(run_id).name / Path(filename).name).resolve()
+    try:
+        target.relative_to(root)
+    except ValueError:
+        raise HTTPException(status_code=403, detail="Artifact path outside sandbox")
+    if not target.exists() or not target.is_file():
+        raise HTTPException(status_code=404, detail="Artifact not found")
+    return FileResponse(target)
+
+
+# ── Onboarding, Provider Routing, Knowledge Graph, Eval & Channels ────────────
+@app.get("/api/onboarding/hardware")
+def onboarding_hardware(_: str = Depends(verify_token)) -> dict[str, Any]:
+    return get_onboarding_status()
+
+
+@app.get("/api/models/available")
+def list_available_models(
+    provider: Optional[str] = None,
+    _: str = Depends(verify_token),
+) -> dict[str, Any]:
+    """List live models available from the active provider (NVIDIA NIM / OpenAI-compatible / Ollama)."""
+    prov_status = llm.get_provider_status()
+    target_prov = provider or prov_status["provider"]
+    models: list[str] = []
+    try:
+        models = llm.list_models(provider=target_prov)
+    except Exception:
+        models = []
+    return {
+        "provider": target_prov,
+        "active_models": prov_status["models"],
+        "models": models,
+        "curated_nvidia_models": llm.CURATED_NVIDIA_MODELS,
+        "curated_omni_audio_models": llm.CURATED_OMNI_AUDIO_MODELS,
+        "nvidia_base_url": llm.NVIDIA_NIM_BASE_URL,
+        "vllm_omni_base_url": llm.VLLM_OMNI_DEFAULT_URL,
+    }
+
+
+@app.post("/api/settings/provider")
+def update_llm_provider(req: ProviderConfigRequest, _: str = Depends(verify_token)) -> dict[str, Any]:
+    if req.provider and req.provider not in ("ollama", "openai_compatible"):
+        raise HTTPException(status_code=400, detail="Provider must be 'ollama' or 'openai_compatible'")
+    status_dict = llm.configure_provider(
+        provider=req.provider,
+        openai_base_url=req.openai_base_url,
+        openai_api_key=req.openai_api_key,
+        model_main=req.model_main,
+        model_small=req.model_small,
+        model_code=req.model_code,
+        model_vision=req.model_vision,
+    )
+    return {"status": "updated", **status_dict}
+
+
+@app.get("/api/kg/graph")
+def get_kg_snapshot(limit: int = 80, _: str = Depends(verify_token)) -> dict[str, Any]:
+    kg = get_kg()
+    stats = kg.stats()
+    entities = [
+        {"id": e.id, "name": e.name, "type": e.entity_type, "aliases": e.aliases}
+        for e in kg.search_entities("", limit=limit)
+    ]
+    return {"stats": stats, "entities": entities}
+
+
+@app.get("/api/eval/summary")
+def get_eval_summary(_: str = Depends(verify_token)) -> dict[str, Any]:
+    from ragnarok.eval.datasets import (
+        MEMORY_RECALL_DATASET,
+        MULTI_STEP_DATASET,
+        SAFETY_INJECTION_DATASET,
+        SINGLE_STEP_DATASET,
+    )
+    return {
+        "datasets": {
+            "single_step": len(SINGLE_STEP_DATASET),
+            "multi_step": len(MULTI_STEP_DATASET),
+            "memory_recall": len(MEMORY_RECALL_DATASET),
+            "safety_injection": len(SAFETY_INJECTION_DATASET),
+        },
+        "targets": {
+            "task_success_pct": 80,
+            "max_recall_latency_ms": settings.max_recall_latency_ms,
+        },
+        "recent_traces": len(trace_store.records),
+    }
+
+
+@app.get("/api/channels/status")
+def channels_status(_: str = Depends(verify_token)) -> dict[str, Any]:
+    return state.channels.status()
+
+
+@app.post("/api/channels/webhook/{channel}")
+async def channels_webhook(
+    channel: str,
+    request: Request,
+    x_ragnarok_signature: Optional[str] = Header(None, alias="X-Ragnarok-Signature"),
+    x_ragnarok_token: Optional[str] = Header(None, alias="X-Ragnarok-Token"),
+) -> dict[str, Any]:
+    body_bytes = await request.body()
+    if x_ragnarok_token:
+        verify_token(x_ragnarok_token=x_ragnarok_token)
+    elif not state.channels.verify_webhook_signature(body_bytes, x_ragnarok_signature):
+        raise HTTPException(status_code=401, detail="Invalid webhook signature")
+    try:
+        payload = json.loads(body_bytes.decode("utf-8"))
+    except Exception:
+        raise HTTPException(status_code=400, detail="Invalid JSON payload")
+    return state.channels.handle_inbound(channel, payload)
+
+
+@app.post("/api/clipboard/ask")
+def clipboard_ask(req: ClipboardAskRequest, _: str = Depends(verify_token)) -> dict[str, Any]:
+    safe_text = InputValidator.validate_chat_message(req.text)
+    active_agent = state.sessions.get_agent(req.session_id) if req.session_id else state.agent
+    res = active_agent.chat(safe_text)
+    return {
+        "answer": res.answer,
+        "tool_calls": res.tool_calls_made,
+        "artifacts": extract_artifacts(res.answer),
+    }
+
+
+# ── Free Local LLM Automations API ────────────────────────────────────────────
+@app.get("/api/automations")
+def list_automations(_: str = Depends(verify_token)) -> dict[str, Any]:
+    return {
+        "rules": state.automations.list_rules(),
+        "recent_runs": state.automations.list_runs(limit=20),
+        "cost_model": "100% Free Local LLM (Ollama / Local OpenAI-Compatible) — $0.00 API Cost",
+    }
+
+
+@app.post("/api/automations")
+def create_automation(req: AutomationCreateRequest, _: str = Depends(verify_token)) -> dict[str, Any]:
+    try:
+        rule = state.automations.create_rule(
+            name=req.name,
+            prompt_template=req.prompt_template,
+            trigger_type=req.trigger_type,
+            schedule_spec=req.schedule_spec,
+            output_target=req.output_target,
+            output_path=req.output_path,
+            local_only=req.local_only,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    return {"rule": rule}
+
+
+@app.post("/api/automations/from-text")
+def create_automation_from_text(req: AutomationNLRequest, _: str = Depends(verify_token)) -> dict[str, Any]:
+    try:
+        safe_instr = InputValidator.validate_chat_message(req.instruction)
+        rule = state.automations.create_from_natural_language(safe_instr)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    return {"rule": rule}
+
+
+@app.post("/api/automations/{rule_id}/run")
+def run_automation_now(rule_id: str, _: str = Depends(verify_token)) -> dict[str, Any]:
+    try:
+        return state.automations.run_rule(rule_id)
+    except KeyError:
+        raise HTTPException(status_code=404, detail="Automation rule not found")
+
+
+@app.post("/api/automations/{rule_id}/toggle")
+def toggle_automation(rule_id: str, _: str = Depends(verify_token)) -> dict[str, Any]:
+    rule = state.automations.get_rule(rule_id)
+    if not rule:
+        raise HTTPException(status_code=404, detail="Automation rule not found")
+    updated = state.automations.set_enabled(rule_id, not rule["enabled"])
+    return {"rule": updated}
+
+
+@app.delete("/api/automations/{rule_id}")
+def delete_automation(rule_id: str, _: str = Depends(verify_token)) -> dict[str, Any]:
+    if not state.automations.delete_rule(rule_id):
+        raise HTTPException(status_code=404, detail="Automation rule not found")
+    return {"status": "deleted", "rule_id": rule_id}
 
 
 # ── Static UI Mounting ────────────────────────────────────────────────────────

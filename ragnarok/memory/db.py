@@ -74,6 +74,14 @@ CREATE INDEX IF NOT EXISTS idx_pinned    ON memories(pinned);
 CREATE INDEX IF NOT EXISTS idx_importance ON memories(importance);
 """
 
+_CREATE_FTS = """
+CREATE VIRTUAL TABLE IF NOT EXISTS memories_fts USING fts5(
+    memory_id UNINDEXED,
+    text,
+    tokenize='porter unicode61'
+);
+"""
+
 
 class MemoryDB:
     """
@@ -92,6 +100,13 @@ class MemoryDB:
         self._conn.execute("PRAGMA journal_mode=WAL")   # write-ahead logging
         self._conn.execute("PRAGMA synchronous=NORMAL")
         self._conn.executescript(_CREATE_TABLE)
+        self._fts_enabled = False
+        try:
+            self._conn.executescript(_CREATE_FTS)
+            self._fts_enabled = True
+        except sqlite3.OperationalError:
+            # SQLite built without FTS5 — fall back to LIKE search gracefully
+            self._fts_enabled = False
         self._conn.commit()
 
     # ── Write ──────────────────────────────────────────────────────────────────
@@ -123,6 +138,11 @@ class MemoryDB:
                 importance, int(pinned), source,
             ),
         )
+        if self._fts_enabled:
+            self._conn.execute(
+                "INSERT INTO memories_fts (memory_id, text) VALUES (?, ?)",
+                (memory_id, text),
+            )
         self._conn.commit()
 
     def update_used(self, memory_id: str, now: float) -> None:
@@ -138,10 +158,14 @@ class MemoryDB:
             "UPDATE memories SET superseded_by = ? WHERE id = ?",
             (new_id, old_id),
         )
+        if self._fts_enabled:
+            self._conn.execute("DELETE FROM memories_fts WHERE memory_id = ?", (old_id,))
         self._conn.commit()
 
     def delete(self, memory_id: str) -> None:
         self._conn.execute("DELETE FROM memories WHERE id = ?", (memory_id,))
+        if self._fts_enabled:
+            self._conn.execute("DELETE FROM memories_fts WHERE memory_id = ?", (memory_id,))
         self._conn.commit()
 
     def delete_many(self, ids: list[str]) -> None:
@@ -149,6 +173,10 @@ class MemoryDB:
         self._conn.execute(
             f"DELETE FROM memories WHERE id IN ({placeholders})", ids
         )
+        if self._fts_enabled and ids:
+            self._conn.execute(
+                f"DELETE FROM memories_fts WHERE memory_id IN ({placeholders})", ids
+            )
         self._conn.commit()
 
     def set_pinned(self, memory_id: str, pinned: bool) -> None:
@@ -198,6 +226,12 @@ class MemoryDB:
             f"UPDATE memories SET {', '.join(updates)} WHERE id = ?",
             params,
         )
+        if self._fts_enabled and text is not None and cur.rowcount > 0:
+            self._conn.execute("DELETE FROM memories_fts WHERE memory_id = ?", (memory_id,))
+            self._conn.execute(
+                "INSERT INTO memories_fts (memory_id, text) VALUES (?, ?)",
+                (memory_id, text),
+            )
         self._conn.commit()
         return cur.rowcount > 0
 
@@ -253,11 +287,58 @@ class MemoryDB:
         ).fetchone()[0]
 
     def search_text(self, query: str, limit: int = 20) -> list[sqlite3.Row]:
-        """Simple LIKE-based text search (fallback when embedding unavailable)."""
+        """FTS5 keyword search with automatic LIKE fallback."""
+        if self._fts_enabled:
+            tokens = [t.strip('"*') for t in query.split() if t.strip('"*')]
+            if tokens:
+                fts_q = " OR ".join(f'"{t}"' for t in tokens[:10])
+                try:
+                    rows = self._conn.execute(
+                        """
+                        SELECT m.* FROM memories_fts f
+                        JOIN memories m ON m.id = f.memory_id
+                        WHERE memories_fts MATCH ? AND m.superseded_by = ''
+                        ORDER BY bm25(memories_fts)
+                        LIMIT ?
+                        """,
+                        (fts_q, limit),
+                    ).fetchall()
+                    if rows:
+                        return rows
+                except sqlite3.OperationalError:
+                    pass
         return self._conn.execute(
             "SELECT * FROM memories WHERE text LIKE ? AND superseded_by = '' LIMIT ?",
             (f"%{query}%", limit),
         ).fetchall()
+
+    def search_fts_scores(self, query: str, limit: int = 50) -> dict[str, float]:
+        """Return normalized [0..1] FTS5 BM25 relevance scores keyed by memory_id."""
+        if not self._fts_enabled or not query.strip():
+            return {}
+        tokens = [t.strip('"*\'') for t in query.split() if len(t.strip('"*\' ')) >= 2]
+        if not tokens:
+            return {}
+        fts_q = " OR ".join(f'"{t}"' for t in tokens[:12])
+        try:
+            rows = self._conn.execute(
+                """
+                SELECT memory_id, bm25(memories_fts) AS rank
+                FROM memories_fts
+                WHERE memories_fts MATCH ?
+                ORDER BY rank
+                LIMIT ?
+                """,
+                (fts_q, limit),
+            ).fetchall()
+        except sqlite3.OperationalError:
+            return {}
+        if not rows:
+            return {}
+        # SQLite bm25() returns negative numbers where more negative = better match
+        raw_scores = [abs(float(r["rank"])) for r in rows]
+        max_s = max(raw_scores) or 1.0
+        return {r["memory_id"]: abs(float(r["rank"])) / max_s for r in rows}
 
     # ── Embedding helpers ──────────────────────────────────────────────────────
 

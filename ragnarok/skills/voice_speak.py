@@ -23,10 +23,12 @@ MANIFEST:
 
 from __future__ import annotations
 
+import json
 import logging
 import subprocess
 import sys
 import tempfile
+import threading
 from pathlib import Path
 
 from ragnarok.skills.registry import SkillManifest
@@ -60,6 +62,8 @@ MANIFEST = SkillManifest(
 
 # Max characters to prevent runaway TTS
 _MAX_TEXT_LEN = 2000
+# Serialize TTS playback across worker threads; isolate pyttsx3/espeak in a child process
+_TTS_LOCK = threading.Lock()
 
 
 def _speak_piper(text: str, voice_model: str) -> str:
@@ -99,17 +103,33 @@ def _speak_piper(text: str, voice_model: str) -> str:
 
 
 def _speak_pyttsx3(text: str, rate_mult: float) -> str:
-    """Fallback: speak via pyttsx3 (Windows SAPI / eSpeak on Linux)."""
+    """Fallback: speak via pyttsx3 (Windows SAPI / eSpeak on Linux) in an isolated subprocess."""
     try:
-        import pyttsx3
+        import pyttsx3  # noqa: F401
     except ImportError:
         raise RuntimeError("pyttsx3 not installed: pip install pyttsx3")
 
-    engine = pyttsx3.init()
-    default_rate = engine.getProperty("rate")
-    engine.setProperty("rate", int(default_rate * rate_mult))
-    engine.say(text)
-    engine.runAndWait()
+    script = (
+        "import json, sys, pyttsx3\n"
+        "payload = json.loads(sys.stdin.read())\n"
+        "engine = pyttsx3.init()\n"
+        "default_rate = engine.getProperty('rate')\n"
+        "engine.setProperty('rate', int(default_rate * payload['rate_mult']))\n"
+        "engine.say(payload['text'])\n"
+        "engine.runAndWait()\n"
+    )
+    payload = json.dumps({"text": text, "rate_mult": rate_mult})
+    with _TTS_LOCK:
+        proc = subprocess.run(
+            [sys.executable, "-c", script],
+            input=payload,
+            text=True,
+            capture_output=True,
+            timeout=60,
+        )
+    if proc.returncode != 0:
+        err = (proc.stderr or proc.stdout or f"exit code {proc.returncode}").strip()
+        raise RuntimeError(f"pyttsx3 failed ({err})")
     return "[Spoken via pyttsx3 offline TTS]"
 
 

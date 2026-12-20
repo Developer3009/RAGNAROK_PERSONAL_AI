@@ -262,10 +262,11 @@ class SubprocessSandbox:
             else:
                 working_dir = Path(cwd).resolve()
 
-        # Check for disallowed commands
-        disallowed = {"rmdir /s", "del /f", "format", "mkfs", "dd"}
+        # Check for disallowed commands (word-boundary match so hex IDs like '53dd' aren't false-positives)
+        import re
+        disallowed_patterns = (r"\brmdir\s+/s\b", r"\bdel\s+/f\b", r"\bformat\b", r"\bmkfs\b", r"\bdd\b")
         cmd_str = " ".join(command).lower()
-        if any(d in cmd_str for d in disallowed):
+        if any(re.search(pat, cmd_str) for pat in disallowed_patterns):
             raise SandboxViolation(f"Command '{cmd_str}' contains dangerous operation.")
 
         if not allow_network:

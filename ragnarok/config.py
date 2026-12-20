@@ -7,6 +7,8 @@ All model names, paths, and limits are read from there — never hardcoded.
 
 from __future__ import annotations
 
+import os
+import sys
 import tomllib
 from pathlib import Path
 from functools import lru_cache
@@ -15,6 +17,30 @@ from typing import Any
 # Resolve config.toml relative to this file's grandparent (project root)
 _PROJECT_ROOT = Path(__file__).parent.parent
 _CONFIG_PATH = _PROJECT_ROOT / "config.toml"
+_DOTENV_PATH = _PROJECT_ROOT / ".env"
+
+
+def _load_dotenv() -> None:
+    """Load key=value pairs from .env at project root (skipped under pytest unless forced)."""
+    if "pytest" in sys.modules or os.environ.get("RAGNAROK_IGNORE_DOTENV") == "1":
+        return
+    if not _DOTENV_PATH.exists():
+        return
+    try:
+        for raw_line in _DOTENV_PATH.read_text(encoding="utf-8").splitlines():
+            line = raw_line.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            key, val = line.split("=", 1)
+            key = key.strip()
+            val = val.strip().strip('"').strip("'")
+            if key:
+                os.environ.setdefault(key, val)
+    except Exception:
+        pass
+
+
+_load_dotenv()
 
 
 @lru_cache(maxsize=1)
@@ -50,15 +76,52 @@ class Settings:
     # ── Models ─────────────────────────────────────────────────────────────────
     @property
     def model_small(self) -> str:
-        return self._raw["models"]["chat_small"]
+        return os.environ.get("RAGNAROK_MODEL_SMALL", self._raw["models"]["chat_small"])
 
     @property
     def model_main(self) -> str:
-        return self._raw["models"]["chat_main"]
+        return os.environ.get("RAGNAROK_MODEL_MAIN", self._raw["models"]["chat_main"])
 
     @property
     def model_embed(self) -> str:
-        return self._raw["models"]["embed"]
+        return os.environ.get("RAGNAROK_MODEL_EMBED", self._raw["models"]["embed"])
+
+    @property
+    def model_code(self) -> str:
+        return os.environ.get("RAGNAROK_MODEL_CODE", self._raw.get("models", {}).get("chat_code", self.model_main))
+
+    @property
+    def model_vision(self) -> str:
+        return os.environ.get(
+            "RAGNAROK_MODEL_VISION",
+            self._raw.get("models", {}).get("chat_vision", self._raw.get("vision", {}).get("default_vision_model", "llava")),
+        )
+
+    # ── Multi-Provider LLM & Routing ───────────────────────────────────────────
+    @property
+    def llm_provider(self) -> str:
+        return os.environ.get("RAGNAROK_LLM_PROVIDER", self._raw.get("llm", {}).get("provider", "ollama"))
+
+    @property
+    def openai_base_url(self) -> str:
+        return os.environ.get("RAGNAROK_OPENAI_BASE_URL", self._raw.get("llm", {}).get("openai_base_url", "http://localhost:1234/v1"))
+
+    @property
+    def openai_api_key(self) -> str:
+        env_name = self._raw.get("llm", {}).get("openai_api_key_env", "RAGNAROK_LLM_API_KEY")
+        return os.environ.get(env_name, "")
+
+    @property
+    def allow_cloud_fallback(self) -> bool:
+        return bool(self._raw.get("llm", {}).get("allow_cloud_fallback", False))
+
+    @property
+    def mask_pii_for_cloud(self) -> bool:
+        return bool(self._raw.get("llm", {}).get("mask_pii_for_cloud", True))
+
+    @property
+    def smart_routing(self) -> bool:
+        return bool(self._raw.get("llm", {}).get("smart_routing", True))
 
     # ── Agent ──────────────────────────────────────────────────────────────────
     @property
@@ -78,36 +141,40 @@ class Settings:
         return _PROJECT_ROOT / self._raw["agent"]["log_dir"]
 
     # ── Paths ──────────────────────────────────────────────────────────────────
+    def _resolve_path(self, raw_value: str) -> Path:
+        data_root = os.environ.get("RAGNAROK_DATA_DIR")
+        p = Path(raw_value)
+        if p.is_absolute():
+            return p
+        if data_root:
+            return Path(data_root) / p
+        return _PROJECT_ROOT / p
+
     @property
     def db_dir(self) -> Path:
-        p = Path(self._raw["paths"]["db_dir"])
-        return p if p.is_absolute() else _PROJECT_ROOT / p
+        return self._resolve_path(self._raw["paths"]["db_dir"])
 
     @property
     def data_dir(self) -> Path:
         raw = self._raw["paths"].get("data_dir", self._raw["paths"].get("data_knowledge", "data"))
-        p = Path(raw)
-        return p if p.is_absolute() else _PROJECT_ROOT / p
+        return self._resolve_path(raw)
 
     @property
     def inbox_dir(self) -> Path:
-        p = Path(self._raw["paths"]["data_inbox"])
-        return p if p.is_absolute() else _PROJECT_ROOT / p
+        return self._resolve_path(self._raw["paths"]["data_inbox"])
 
     @property
     def processed_dir(self) -> Path:
-        p = Path(self._raw["paths"]["data_processed"])
-        return p if p.is_absolute() else _PROJECT_ROOT / p
+        return self._resolve_path(self._raw["paths"]["data_processed"])
 
     @property
     def knowledge_dir(self) -> Path:
-        p = Path(self._raw["paths"]["data_knowledge"])
-        return p if p.is_absolute() else _PROJECT_ROOT / p
+        return self._resolve_path(self._raw["paths"]["data_knowledge"])
 
     @property
     def allowed_folders(self) -> list[Path]:
         return [
-            Path(f) if Path(f).is_absolute() else _PROJECT_ROOT / f
+            self._resolve_path(f)
             for f in self._raw["paths"]["allowed_folders"]
         ]
 
@@ -159,6 +226,27 @@ class Settings:
     @property
     def daily_brief_time(self) -> str:
         return self._raw.get("scheduler", {}).get("daily_brief_time", "08:00")
+
+    # ── RAG, Code Interpreter, Channels, Email & Desktop ──────────────────────
+    @property
+    def rag_config(self) -> dict[str, Any]:
+        return self._raw.get("rag", {})
+
+    @property
+    def code_interpreter_config(self) -> dict[str, Any]:
+        return self._raw.get("code_interpreter", {})
+
+    @property
+    def channels_config(self) -> dict[str, Any]:
+        return self._raw.get("channels", {})
+
+    @property
+    def email_config(self) -> dict[str, Any]:
+        return self._raw.get("email", {})
+
+    @property
+    def desktop_config(self) -> dict[str, Any]:
+        return self._raw.get("desktop", {})
 
 
 

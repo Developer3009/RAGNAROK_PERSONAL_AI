@@ -8,9 +8,19 @@ retry_attempts  = 3
 retry_delay_sec = 1.0
 
 [models]
-chat_small = "gemma3:4b"
-chat_main  = "gemma3:4b"
-embed      = "nomic-embed-text"
+chat_small  = "gemma3:4b"
+chat_main   = "gemma3:4b"
+chat_code   = "gemma3:4b"
+chat_vision = "llava"
+embed       = "nomic-embed-text"
+
+[llm]
+provider             = "ollama"     # ollama | openai_compatible
+openai_base_url      = "http://localhost:1234/v1"
+openai_api_key_env   = "RAGNAROK_LLM_API_KEY"
+allow_cloud_fallback = false
+mask_pii_for_cloud   = true
+smart_routing        = true
 
 [agent]
 max_steps           = 10
@@ -19,12 +29,12 @@ memory_budget_chars = 2000
 log_dir             = "logs"
 
 [paths]
-db_dir          = "C:/Users/divye/OneDrive/Desktop/RAGNAROK_MEMORY/db"
-data_inbox      = "C:/Users/divye/OneDrive/Desktop/RAGNAROK_MEMORY/inbox"
-data_processed  = "C:/Users/divye/OneDrive/Desktop/RAGNAROK_MEMORY/processed"
-data_knowledge  = "C:/Users/divye/OneDrive/Desktop/RAGNAROK_MEMORY/knowledge"
+db_dir          = "db"
+data_inbox      = "data/inbox"
+data_processed  = "data/processed"
+data_knowledge  = "data/knowledge"
 skills_dir      = "ragnarok/skills"
-allowed_folders = ["C:/Users/divye/OneDrive/Desktop/RAGNAROK_MEMORY"]
+allowed_folders = ["data", "logs"]
 
 [memory]
 recall_top_k               = 6
@@ -137,3 +147,42 @@ ring_buffer_size     = 100            # Max episodes stored in SQLite ring buffe
 enabled              = true
 min_steps_to_record  = 3             # Minimum steps in trajectory to auto-record
 similarity_threshold = 0.80          # Cosine similarity threshold for playbook matching
+
+# ── Competitor Parity: Hybrid Document & Codebase RAG ────────────────────────
+[rag]
+enabled              = true
+chunk_size           = 900
+chunk_overlap        = 150
+hybrid_alpha         = 0.65          # Weight for vector similarity vs BM25 (1-alpha)
+top_k                = 6
+
+# ── Competitor Parity: Sandboxed Code Interpreter ────────────────────────────
+[code_interpreter]
+enabled              = true
+timeout_sec          = 20
+max_output_chars     = 12000
+use_docker           = false         # Enable Docker container isolation when Docker is available
+docker_image         = "python:3.12-slim"
+
+# ── Competitor Parity: Messaging Channels & Email ────────────────────────────
+[channels]
+enabled              = true
+telegram_token_env   = "RAGNAROK_TELEGRAM_TOKEN"
+discord_token_env    = "RAGNAROK_DISCORD_TOKEN"
+webhook_secret_env   = "RAGNAROK_WEBHOOK_SECRET"
+allowed_sender_ids   = []
+
+[email]
+enabled              = false
+imap_host            = ""
+imap_port            = 993
+smtp_host            = ""
+smtp_port            = 587
+username_env         = "RAGNAROK_EMAIL_USER"
+password_env         = "RAGNAROK_EMAIL_PASSWORD"
+
+# ── Competitor Parity: Desktop Companion Launcher ────────────────────────────
+[desktop]
+tray_enabled         = true
+hotkey               = "<ctrl>+<alt>+r"
+clipboard_watch      = false
