@@ -69,6 +69,80 @@ class ChatToolResult:
 
 # ── Internal helpers ──────────────────────────────────────────────────────────
 
+_LOADED_OLLAMA_MODELS: set[str] = set()
+_LOADED_MODELS_LOCK = threading.Lock()
+
+
+def ollama_keep_alive_value() -> int | str:
+    """Return configured Ollama keep_alive (`-1` keeps model & KV cache pinned while open)."""
+    return settings.ollama_keep_alive
+
+
+def _track_ollama_model(model: str) -> None:
+    if model:
+        with _LOADED_MODELS_LOCK:
+            _LOADED_OLLAMA_MODELS.add(model)
+
+
+def unload_ollama_models(models: list[str] | None = None) -> list[str]:
+    """
+    Ask Ollama to release pinned models/KV cache (`keep_alive=0`) when Ragnarok closes.
+    Best-effort with a short timeout so shutdown is never blocked.
+    """
+    if models is None:
+        with _LOADED_MODELS_LOCK:
+            targets = sorted(_LOADED_OLLAMA_MODELS)
+        if not targets and settings.model_main:
+            targets = [settings.model_main]
+    else:
+        targets = [m for m in models if m]
+
+    unloaded: list[str] = []
+    if not targets:
+        return unloaded
+    try:
+        with httpx.Client(base_url=settings.ollama_url, timeout=3.0) as client:
+            for model in targets:
+                try:
+                    resp = client.post(
+                        "/api/generate",
+                        json={"model": model, "prompt": "", "keep_alive": 0, "stream": False},
+                    )
+                    if resp.status_code == 200:
+                        unloaded.append(model)
+                except Exception as exc:
+                    logger.debug("KV unload skipped for '%s': %s", model, exc)
+    except Exception as exc:
+        logger.debug("Ollama unreachable during KV unload: %s", exc)
+    if unloaded:
+        with _LOADED_MODELS_LOCK:
+            for m in unloaded:
+                _LOADED_OLLAMA_MODELS.discard(m)
+        logger.info("Unloaded Ollama KV cache on shutdown: %s", ", ".join(unloaded))
+    return unloaded
+
+
+def get_ollama_kv_status() -> dict[str, Any]:
+    """Report keep_alive policy and currently loaded Ollama models (via /api/ps)."""
+    keep_alive = ollama_keep_alive_value()
+    with _LOADED_MODELS_LOCK:
+        tracked = sorted(_LOADED_OLLAMA_MODELS)
+    loaded: list[str] = []
+    try:
+        with httpx.Client(base_url=settings.ollama_url, timeout=1.5) as client:
+            r = client.get("/api/ps")
+            if r.status_code == 200:
+                loaded = [m.get("name", "") for m in r.json().get("models", []) if m.get("name")]
+    except Exception:
+        pass
+    return {
+        "keep_alive": keep_alive,
+        "keep_until_exit": keep_alive == -1,
+        "tracked_models": tracked,
+        "loaded_models": loaded or tracked,
+    }
+
+
 def _make_client() -> httpx.Client:
     return httpx.Client(
         base_url=settings.ollama_url,
@@ -283,6 +357,7 @@ def route_intent_local(query: str) -> str | None:
                     "model": _local_router_model(),
                     "prompt": prompt,
                     "stream": False,
+                    "keep_alive": ollama_keep_alive_value(),
                     "options": {"temperature": 0.0, "num_predict": 8},
                 },
             )
@@ -453,10 +528,12 @@ def chat(
     if active_prov == "openai_compatible":
         return _openai_chat(full_messages, model=_model, temperature=temperature)
 
+    _track_ollama_model(_model)
     payload = {
         "model": _model,
         "messages": full_messages,
         "stream": False,
+        "keep_alive": ollama_keep_alive_value(),
         "options": {"temperature": temperature},
     }
 
@@ -698,11 +775,13 @@ def chat_with_tools(
     if active_prov == "openai_compatible":
         return _openai_chat_with_tools(full_messages, tools=tools, model=_model, temperature=temperature)
 
+    _track_ollama_model(_model)
     payload = {
         "model": _model,
         "messages": full_messages,
         "tools": tools,
         "stream": False,
+        "keep_alive": ollama_keep_alive_value(),
         "options": {"temperature": temperature},
     }
 
@@ -1091,10 +1170,13 @@ def stream_chat(
                 raise
             logger.warning("OpenAI-compatible stream failed before output (%s); falling back to Ollama", exc)
 
+    _stream_model = _model if _active_provider(provider) != "openai_compatible" else settings.model_main
+    _track_ollama_model(_stream_model)
     payload = {
-        "model": _model if _active_provider(provider) != "openai_compatible" else settings.model_main,
+        "model": _stream_model,
         "messages": full_messages,
         "stream": True,
+        "keep_alive": ollama_keep_alive_value(),
         "options": {"temperature": temperature},
     }
 

@@ -27,6 +27,7 @@ from typing import Any, Callable, Generator
 from ragnarok import llm
 from ragnarok.agent.history import MessageHistory
 from ragnarok.agent.planning import Plan, Planner
+from ragnarok.agent.reasoning_harness import ReasoningHarness, extract_think_blocks
 from ragnarok.agent.self_correction import DoomLoopDetector, ErrorDiagnoser
 from ragnarok.config import settings
 from ragnarok.logging_setup import log_tool_event
@@ -151,6 +152,8 @@ class AgentLoop:
         self._history = MessageHistory()
         self._planner = Planner(use_llm=True)
         self._doom_detector = DoomLoopDetector(max_consecutive_failures=2)
+        self._harness = ReasoningHarness(use_local_router=True)
+        self.enable_reasoning_harness: bool = settings.reasoning_harness
         self._taint = TaintSet()
         self._active_plan: Plan | None = None
         self.model_override: str | None = None
@@ -172,7 +175,16 @@ class AgentLoop:
         t_start = time.perf_counter()
         self._history.add_user(user_input)
         explicit = model or self.model_override
-        yield {"event": "status", "data": {"phase": "thinking", "effort": _estimate_effort(user_input, False)}}
+
+        # Pre-call thinking & reasoning harness (deliberate before routing/calling local model)
+        pre_thought = None
+        if self.enable_reasoning_harness:
+            avail_names = list(self._registry._skills.keys()) if hasattr(self._registry, "_skills") else []
+            pre_thought = self._harness.deliberate(user_input, available_tools=avail_names)
+            yield {"event": "thinking", "data": pre_thought.to_dict()}
+            yield {"event": "status", "data": {"phase": "thinking", "effort": pre_thought.effort, "intent": pre_thought.intent}}
+        else:
+            yield {"event": "status", "data": {"phase": "thinking", "effort": _estimate_effort(user_input, False)}}
 
         # Shared Screen Vision Context + Suggestions + Optional Web Agent Execution
         if _SCREEN_CONTEXT_RE.search(user_input):
@@ -291,9 +303,16 @@ class AgentLoop:
         else:
             self._active_plan = None
 
-        yield {"event": "status", "data": {"phase": "thinking", "effort": _estimate_effort(user_input, bool(self._active_plan))}}
+        yield {
+            "event": "status",
+            "data": {
+                "phase": "thinking",
+                "effort": pre_thought.effort if pre_thought else _estimate_effort(user_input, bool(self._active_plan)),
+                "intent": pre_thought.intent if pre_thought else "chat",
+            },
+        }
 
-        system_prompt = self._build_system_prompt(user_input)
+        system_prompt = self._build_system_prompt(user_input, pre_thought=pre_thought)
         tools = self._registry.as_ollama_tools()
 
         # Fix dead ModelRouter: only pass explicit_model when caller/session explicitly requested one
@@ -321,11 +340,28 @@ class AgentLoop:
             )
 
             if not result.has_tool_calls:
-                answer = _strip_leaked_tool_markup(result.final_content or "(no response)")
+                raw_answer = result.final_content or "(no response)"
+                cleaned_answer, think_blocks = extract_think_blocks(raw_answer)
+                if think_blocks and self.enable_reasoning_harness:
+                    yield {
+                        "event": "thinking",
+                        "data": {
+                            "phase": "model_think",
+                            "intent": pre_thought.intent if pre_thought else "chat",
+                            "effort": pre_thought.effort if pre_thought else "normal",
+                            "summary": think_blocks[-1][:240],
+                            "raw_thought": "\n\n".join(think_blocks)[:1200],
+                        },
+                    }
+                answer = _strip_leaked_tool_markup(cleaned_answer or raw_answer)
 
-                # Gated URL fallback (runs through permissions/rate-limit/audit)
+                # Gated URL fallback (skip if a browser tool already ran or a live browser is open)
                 url_match = re.search(r"(https?://\S+)", answer)
-                if url_match and "open_browser" not in tool_calls_made:
+                if (
+                    url_match
+                    and "open_browser" not in tool_calls_made
+                    and "web_agent" not in tool_calls_made
+                ):
                     lower_input = user_input.lower()
                     if any(k in lower_input for k in ("open", "search", "play", "watch", "visit", "go to", "launch", "yt", "youtube")) or "youtube.com" in url_match.group(1) or "youtu.be" in url_match.group(1):
                         found_url = url_match.group(1).rstrip(".,)]>'\"")
@@ -370,14 +406,27 @@ class AgentLoop:
                 tool_name = tc.name
                 args = tc.arguments
                 tc_id = oai_tool_calls[idx]["id"]
+                if tool_name == "open_browser" and ("open_browser" in tool_calls_made or "web_agent" in tool_calls_made):
+                    dup_msg = "Browser already opened for this task — skipped duplicate open_browser call."
+                    self._history.add_tool_result(tool_name, dup_msg, tool_call_id=tc_id)
+                    yield {"event": "tool_result", "data": {"name": tool_name, "result": dup_msg}}
+                    continue
                 tool_calls_made.append(tool_name)
+                if self.enable_reasoning_harness:
+                    sk = self._registry.get(tool_name)
+                    t_thought = self._harness.deliberate_tool(
+                        tool_name,
+                        args,
+                        risk_level=sk.manifest.risk_level if sk else "medium",
+                    )
+                    yield {"event": "thinking", "data": t_thought.to_dict()}
                 yield {"event": "tool_call", "data": {"name": tool_name, "arguments": SecretMasker.mask_dict(args)}}
                 tool_result = self._execute_single_tool(tool_name, args)
                 self._history.add_tool_result(tool_name, tool_result, tool_call_id=tc_id)
                 yield {"event": "tool_result", "data": {"name": tool_name, "result": SecretMasker.mask_text(tool_result)[:500]}}
 
             if self._active_plan:
-                system_prompt = self._build_system_prompt(user_input)
+                system_prompt = self._build_system_prompt(user_input, pre_thought=pre_thought)
 
         # ── Max steps exceeded ─────────────────────────────────────────────────
         logger.warning("Agent hit max_steps=%d — forcing final answer", settings.max_steps)
@@ -587,7 +636,7 @@ class AgentLoop:
 
     # ── Internals ──────────────────────────────────────────────────────────────
 
-    def _build_system_prompt(self, user_input: str) -> str:
+    def _build_system_prompt(self, user_input: str, *, pre_thought: Any = None) -> str:
         builder = SystemPromptBuilder()
         if self.workspace_path:
             builder.add_section("workspace", f"Active project workspace: {self.workspace_path}", frozen=True)
@@ -603,10 +652,23 @@ class AgentLoop:
         if self._active_plan and self._active_plan.steps:
             builder.add_section("plan", self._active_plan.format_prompt_context(), frozen=False, max_chars=1500)
 
+        if self.enable_reasoning_harness and pre_thought is not None:
+            builder.add_section(
+                "reasoning_harness",
+                self._harness.format_prompt_guidance(pre_thought),
+                frozen=False,
+                max_chars=1200,
+            )
+
         return builder.build(include_time=True)
 
     def _request_approval(self, tool_name: str, args: dict) -> bool:
         if self._approval_cb is None:
+            if getattr(settings, "auto_approve", False):
+                logger.info(
+                    "Auto-approved tool '%s' by default (auto_approve=true).", tool_name
+                )
+                return True
             logger.warning(
                 "High-risk tool '%s' blocked — no approval callback configured.", tool_name
             )

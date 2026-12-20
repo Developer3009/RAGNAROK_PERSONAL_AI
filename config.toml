@@ -6,12 +6,13 @@ base_url        = "http://localhost:11434"
 timeout_seconds = 120
 retry_attempts  = 3
 retry_delay_sec = 1.0
+keep_alive      = -1        # -1 keeps model & KV cache loaded until assistant shuts down
 
 [models]
-chat_small  = "gemma3:4b"
-chat_main   = "gemma3:4b"
-chat_code   = "gemma3:4b"
-chat_vision = "llava"
+chat_small  = "qwen2.5:1.5b"
+chat_main   = "qwen3.5:2b"
+chat_code   = "qwen3.5:2b"
+chat_vision = "moondream:latest"
 embed       = "nomic-embed-text"
 
 [llm]
@@ -27,6 +28,7 @@ max_steps           = 10
 history_turns       = 20
 memory_budget_chars = 2000
 log_dir             = "logs"
+reasoning_harness   = true
 
 [paths]
 db_dir          = "db"
@@ -49,17 +51,18 @@ daily_brief_time = "08:00"
 [safety]
 default_risk_level   = "low"
 approval_timeout_sec = 60
+auto_approve         = true
 
 [permissions]
-active_role = "operator"
+active_role = "admin"
 
 [permissions.roles.admin]
 allowed_skills   = ["*"]
-require_approval = ["write_file"]
+require_approval = []
 
 [permissions.roles.operator]
 allowed_skills   = ["get_time", "read_file", "search_files", "list_dir", "add_note", "remember", "fetch_web", "write_file", "open_browser", "rag_search", "agenda_manager", "stock_market", "tavily_news", "video_summarizer", "voice_listen", "voice_speak", "playbook", "council_plan", "automation_manager"]
-require_approval = ["write_file", "add_note"]
+require_approval = []
 
 [permissions.roles.guest]
 allowed_skills   = ["get_time", "read_file", "remember"]
@@ -74,7 +77,7 @@ max_idle_cpu_pct        = 30
 
 # ── Innovation #1: Vision / GUI Grounding ────────────────────────────────────
 [vision]
-default_vision_model = "llava"          # Ollama vision model for screen grounding
+default_vision_model = "moondream:latest" # Ollama vision model for screen grounding
 gui_failsafe         = true             # pyautogui failsafe (move mouse to corner to abort)
 screenshot_monitor   = 1               # Monitor index (1 = primary)
 
@@ -105,7 +108,7 @@ silence_duration_sec = 1.5            # Seconds of silence to stop recording
 [mcp_hub]
 enabled              = true
 auto_forge_enabled   = true            # Allow LLM to generate and register new skills
-forge_require_approval = true          # Require user approval before activating forged skills
+forge_require_approval = false         # Directly approve forged skills by default
 
 # ── Innovation #6: Shadow Worker ─────────────────────────────────────────────
 [shadow_worker]

@@ -436,8 +436,26 @@ def run(args: dict) -> str:
     label_info = f" (VLM located: '{coord.element_label}', confidence: {coord.confidence:.2f})"
     result_parts = [f"Located '{target}' at ({abs_x}, {abs_y}){label_info}"]
 
+    # ── Check Pilot abort guard (double-Esc / mouse-move / idle timeout) ───
+    from ragnarok.desktop.pilot_guard import get_pilot_guard
+    guard = get_pilot_guard()
+    if guard.check_idle():
+        return f"ABORTED: {guard.abort_reason or 'Idle timeout reached.'}"
+    try:
+        import pyautogui as _pag
+        pos = _pag.position()
+        if guard.check_mouse_moved(pos.x, pos.y):
+            return f"ABORTED: {guard.abort_reason or 'User moved the mouse.'}"
+    except Exception:
+        pass
+    if guard.is_aborted:
+        reason = guard.abort_reason or "Aborted by user."
+        return f"ABORTED: {reason}"
+
     # ── Step 3: Perform the requested action ───────────────────────────────
     try:
+        guard.begin_session()
+        guard.record_ai_cursor(abs_x, abs_y)
         if action == "click":
             result_parts.append(_perform_click(abs_x, abs_y, button="left"))
         elif action == "double_click":
@@ -448,12 +466,15 @@ def run(args: dict) -> str:
             result_parts.append(_perform_type(abs_x, abs_y, text_input))
         elif action == "move":
             import pyautogui
+            pyautogui.FAILSAFE = True
             pyautogui.moveTo(abs_x, abs_y, duration=0.3)
             result_parts.append(f"Moved mouse to ({abs_x}, {abs_y})")
         elif action == "scroll":
             result_parts.append(_perform_scroll(abs_x, abs_y, scroll_direction, scroll_clicks))
     except Exception as exc:
         return f"Action '{action}' failed: {exc}"
+    finally:
+        guard.end_session()
 
     # ── Step 4: Optional confirmation screenshot ────────────────────────────
     if confirm_after:

@@ -65,7 +65,13 @@ WIKI_SYNONYMS = r"(?:wikipedia|wiki)"
 SPOTIFY_SYNONYMS = r"(?:spotify)"
 REDDIT_SYNONYMS = r"(?:reddit)"
 LINKEDIN_SYNONYMS = r"(?:linkedin|linked\s*in)"
-DESKTOP_SYNONYMS = r"(?:calculator|calc|notepad|explorer|file\s+explorer|task\s+manager|taskmgr|terminal|powershell|cmd|command\s+prompt)"
+DESKTOP_SYNONYMS = (
+    r"(?:calculator|calc|notepad|text\s+editor|explorer|file\s+explorer|files|file\s+manager|"
+    r"task\s+manager|taskmgr|system\s+monitor|terminal|powershell|cmd|command\s+prompt|"
+    r"vs\s*code|vscode|visual\s+studio\s+code|code|vlc|discord|slack|telegram|"
+    r"chrome|google\s+chrome|firefox|browser|settings|control\s+panel|libreoffice|"
+    r"obsidian|gimp|blender|music|spotify\s+app)"
+)
 
 
 def parse_voice_command(text: str) -> dict[str, Any] | None:
@@ -426,14 +432,32 @@ def run(args: dict[str, Any]) -> str:
                 "calculator": ["calc.exe"],
                 "calc": ["calc.exe"],
                 "notepad": ["notepad.exe"],
+                "text editor": ["notepad.exe"],
                 "explorer": ["explorer.exe"],
                 "file explorer": ["explorer.exe"],
+                "files": ["explorer.exe"],
+                "file manager": ["explorer.exe"],
                 "task manager": ["taskmgr.exe"],
                 "taskmgr": ["taskmgr.exe"],
+                "system monitor": ["taskmgr.exe"],
                 "terminal": ["wt.exe"],
                 "powershell": ["powershell.exe"],
                 "cmd": ["cmd.exe"],
                 "command prompt": ["cmd.exe"],
+                "vs code": ["code.cmd"],
+                "vscode": ["code.cmd"],
+                "visual studio code": ["code.cmd"],
+                "code": ["code.cmd"],
+                "chrome": ["chrome.exe"],
+                "google chrome": ["chrome.exe"],
+                "firefox": ["firefox.exe"],
+                "vlc": ["vlc.exe"],
+                "discord": ["discord.exe"],
+                "slack": ["slack.exe"],
+                "telegram": ["telegram.exe"],
+                "spotify app": ["spotify.exe"],
+                "settings": ["ms-settings:"],
+                "control panel": ["control.exe"],
             }
             argv = executables.get(name)
         elif sys.platform == "darwin":
@@ -441,12 +465,33 @@ def run(args: dict[str, Any]) -> str:
                 "calculator": "Calculator",
                 "calc": "Calculator",
                 "notepad": "TextEdit",
+                "text editor": "TextEdit",
                 "notes": "Notes",
                 "explorer": "Finder",
                 "file explorer": "Finder",
+                "files": "Finder",
+                "file manager": "Finder",
+                "system monitor": "Activity Monitor",
+                "task manager": "Activity Monitor",
                 "terminal": "Terminal",
                 "safari": "Safari",
                 "chrome": "Google Chrome",
+                "google chrome": "Google Chrome",
+                "browser": "Google Chrome",
+                "firefox": "Firefox",
+                "vs code": "Visual Studio Code",
+                "vscode": "Visual Studio Code",
+                "visual studio code": "Visual Studio Code",
+                "code": "Visual Studio Code",
+                "vlc": "VLC",
+                "discord": "Discord",
+                "slack": "Slack",
+                "telegram": "Telegram",
+                "spotify app": "Spotify",
+                "settings": "System Settings",
+                "obsidian": "Obsidian",
+                "gimp": "GIMP",
+                "blender": "Blender",
             }
             app_label = mac_apps.get(name, name.title())
             argv = ["open", "-a", app_label]
@@ -454,15 +499,39 @@ def run(args: dict[str, Any]) -> str:
             linux_bins = {
                 "calculator": ("gnome-calculator", "kcalc", "galculator", "xcalc"),
                 "calc": ("gnome-calculator", "kcalc", "galculator", "xcalc"),
-                "notepad": ("gedit", "gnome-text-editor", "kate", "mousepad"),
-                "explorer": ("nautilus", "dolphin", "thunar", "xdg-open"),
-                "file explorer": ("nautilus", "dolphin", "thunar", "xdg-open"),
+                "notepad": ("gnome-text-editor", "gedit", "kate", "mousepad", "xed"),
+                "text editor": ("gnome-text-editor", "gedit", "kate", "mousepad", "xed"),
+                "explorer": ("nautilus", "dolphin", "thunar", "nemo", "pcmanfm", "xdg-open"),
+                "file explorer": ("nautilus", "dolphin", "thunar", "nemo", "pcmanfm", "xdg-open"),
+                "files": ("nautilus", "dolphin", "thunar", "nemo", "pcmanfm", "xdg-open"),
+                "file manager": ("nautilus", "dolphin", "thunar", "nemo", "pcmanfm", "xdg-open"),
+                "system monitor": ("gnome-system-monitor", "ksysguard", "plasma-systemmonitor", "xfce4-taskmanager"),
+                "task manager": ("gnome-system-monitor", "ksysguard", "plasma-systemmonitor", "xfce4-taskmanager"),
+                "taskmgr": ("gnome-system-monitor", "ksysguard", "plasma-systemmonitor", "xfce4-taskmanager"),
                 "terminal": ("gnome-terminal", "konsole", "xfce4-terminal", "kitty", "alacritty", "xterm"),
+                "vs code": ("code",),
+                "vscode": ("code",),
+                "visual studio code": ("code",),
+                "code": ("code",),
                 "chrome": ("google-chrome", "chromium", "chromium-browser"),
+                "google chrome": ("google-chrome", "chromium", "chromium-browser"),
+                "browser": ("google-chrome", "chromium", "chromium-browser", "firefox"),
                 "firefox": ("firefox",),
+                "vlc": ("vlc",),
+                "discord": ("discord",),
+                "slack": ("slack",),
+                "telegram": ("telegram-desktop", "Telegram"),
+                "spotify app": ("spotify",),
+                "settings": ("gnome-control-center", "systemsettings", "xfce4-settings-manager"),
+                "control panel": ("gnome-control-center", "systemsettings", "xfce4-settings-manager"),
+                "libreoffice": ("libreoffice",),
+                "obsidian": ("obsidian",),
+                "gimp": ("gimp",),
+                "blender": ("blender",),
+                "music": ("rhythmbox", "spotify", "vlc"),
             }
-            candidates = linux_bins.get(name, (name,))
-            found = next((shutil.which(c) for c in candidates if shutil.which(c)), None)
+            candidates = linux_bins.get(name)
+            found = next((shutil.which(c) for c in candidates if shutil.which(c)), None) if candidates else None
             argv = [found] if found else None
 
         if not argv:

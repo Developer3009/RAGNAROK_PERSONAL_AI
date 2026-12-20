@@ -206,7 +206,7 @@ def _transcribe_faster_whisper(
     """Transcribe using faster-whisper (CTranslate2 — CUDA preferred, CPU int8 fallback)."""
     import numpy as np
     arr = audio.astype(np.float32)
-    if arr.size == 0 or float(np.sqrt(np.mean(arr * arr))) < 0.0025:
+    if arr.size == 0 or float(np.sqrt(np.mean(arr * arr))) < 0.0010:
         return ""
 
     with _WHISPER_LOCK:
@@ -220,13 +220,26 @@ def _transcribe_faster_whisper(
                 language=language or None,
                 beam_size=1,
                 vad_filter=True,
+                vad_parameters={
+                    "threshold": 0.25,
+                    "min_speech_duration_ms": 120,
+                    "min_silence_duration_ms": 400,
+                },
             )
         except TypeError:
-            segments, info = model.transcribe(
-                arr,
-                language=language or None,
-                beam_size=1,
-            )
+            try:
+                segments, info = model.transcribe(
+                    arr,
+                    language=language or None,
+                    beam_size=1,
+                    vad_filter=True,
+                )
+            except TypeError:
+                segments, info = model.transcribe(
+                    arr,
+                    language=language or None,
+                    beam_size=1,
+                )
         text = " ".join(seg.text.strip() for seg in segments).strip()
     if text.lower() in _WHISPER_HALLUCINATIONS:
         return ""

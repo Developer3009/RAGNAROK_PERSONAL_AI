@@ -54,9 +54,9 @@
     "semantic_hash": ""
   },
   "ragnarok/agent/loop.py": {
-    "mtime": 1797798518.2290657,
-    "seen": 1797798790.8008103,
-    "ast_hash": "d051975b3c99de035c2b8fbe981964db",
+    "mtime": 1797803878.599394,
+    "seen": 1797803915.5021608,
+    "ast_hash": "70a4ad0230ea31dbec7e6ce75c04578d",
     "semantic_hash": ""
   },
   "ragnarok/agent/mesh_swarm.py": {
@@ -108,9 +108,9 @@
     "semantic_hash": "b1b71cc6950241877aae22dcf4e483b3"
   },
   "ragnarok/config.py": {
-    "mtime": 1797535928.0865173,
-    "seen": 1797536471.420042,
-    "ast_hash": "5e9ddd9edac34fb339edf9760e3e7355",
+    "mtime": 1797802358.2809412,
+    "seen": 1797802452.1306798,
+    "ast_hash": "8080e3e0daba8ba863aabbb42426f2f2",
     "semantic_hash": ""
   },
   "ragnarok/desktop/__init__.py": {
@@ -120,9 +120,9 @@
     "semantic_hash": "4126bebca5d38cf0afe35ab1a5f8100e"
   },
   "ragnarok/desktop/tray.py": {
-    "mtime": 1797798681.5925798,
-    "seen": 1797798790.8008227,
-    "ast_hash": "826b8462a2e0a0b5b17bbe68dcf307df",
+    "mtime": 1797801758.0797944,
+    "seen": 1797801784.7083228,
+    "ast_hash": "db16a14e61ed198ac85250f909d9e979",
     "semantic_hash": ""
   },
   "ragnarok/eval/__init__.py": {
@@ -156,9 +156,9 @@
     "semantic_hash": "9155ce6331d169e93bdbcb57bb45164e"
   },
   "ragnarok/llm.py": {
-    "mtime": 1797798461.415278,
-    "seen": 1797798790.8008294,
-    "ast_hash": "ca78b23bcf08566ffd632f3fb779dd1c",
+    "mtime": 1797802214.8120134,
+    "seen": 1797802248.3460188,
+    "ast_hash": "df3cfab05d50bcc5f8059d5ab4c2c4bd",
     "semantic_hash": ""
   },
   "ragnarok/logging_setup.py": {
@@ -246,9 +246,9 @@
     "semantic_hash": "aff17bc9505b7e8b1a6b54c3cde01108"
   },
   "ragnarok/safety/approval.py": {
-    "mtime": 1797798350.7516394,
-    "seen": 1797798790.8008523,
-    "ast_hash": "774544bc5569983b9b1acaea180d301c",
+    "mtime": 1797801069.7075322,
+    "seen": 1797801784.7083533,
+    "ast_hash": "9468cb2351822a9511db1d0a9a1fa833",
     "semantic_hash": ""
   },
   "ragnarok/safety/audit.py": {
@@ -390,9 +390,9 @@
     "semantic_hash": "e5ff78b55e83020c730f2f3045f627a4"
   },
   "ragnarok/skills/gui_action.py": {
-    "mtime": 1797798616.8869605,
-    "seen": 1797798790.800883,
-    "ast_hash": "2f9e2caff70f550a114d2be8a90b8909",
+    "mtime": 1797803851.9109652,
+    "seen": 1797803915.502243,
+    "ast_hash": "263de8c6910d18e85e4d3401067cb11a",
     "semantic_hash": ""
   },
   "ragnarok/skills/list_dir.py": {
@@ -408,9 +408,9 @@
     "semantic_hash": ""
   },
   "ragnarok/skills/open_browser.py": {
-    "mtime": 1797798846.7090566,
-    "seen": 1797798935.4165962,
-    "ast_hash": "e0c149fc49bcaa41420e0b703bd71753",
+    "mtime": 1797803851.8929656,
+    "seen": 1797803915.5022466,
+    "ast_hash": "787d8259a205f41a7650818d35e32d79",
     "semantic_hash": ""
   },
   "ragnarok/skills/playbook.py": {
@@ -450,15 +450,15 @@
     "semantic_hash": "02a117a96dca88bd1ef270ed42f06fea"
   },
   "ragnarok/skills/streaming_voice.py": {
-    "mtime": 1797798681.4205835,
-    "seen": 1797798790.8008952,
-    "ast_hash": "4b65d87f3781fa609f1a92a7a416f60b",
+    "mtime": 1797802632.9020605,
+    "seen": 1797802643.7603667,
+    "ast_hash": "b5323d0fa83970ca6bebbdd245b2f686",
     "semantic_hash": ""
   },
   "ragnarok/skills/voice_listen.py": {
-    "mtime": 1797798616.9209597,
-    "seen": 1797798790.800899,
-    "ast_hash": "cd9dcca49ca492f4f8ae261494430a0f",
+    "mtime": 1797802632.890061,
+    "seen": 1797802643.7603712,
+    "ast_hash": "8aa1dcef5ae5508ad819af404498140d",
     "semantic_hash": ""
   },
   "ragnarok/skills/voice_speak.py": {
@@ -528,9 +528,9 @@
     "semantic_hash": "d41d8cd98f00b204e9800998ecf8427e"
   },
   "ragnarok/ui/app.py": {
-    "mtime": 1797798727.5295997,
-    "seen": 1797798790.8009174,
-    "ast_hash": "d5fb38cdb5033e7009b04113f25ca299",
+    "mtime": 1797803878.5813944,
+    "seen": 1797803915.5022824,
+    "ast_hash": "b59df80ec6469a0a15380794ce590dfb",
     "semantic_hash": ""
   },
   "ragnarok/ui/server.py": {
@@ -780,15 +780,15 @@
     "semantic_hash": ""
   },
   "index.html": {
-    "mtime": 1797798765.3031924,
-    "seen": 1797798790.8009832,
-    "ast_hash": "9a7dcca3be4e4843fd14f2af339790ae",
+    "mtime": 1797806119.8558428,
+    "seen": 1797806127.7481108,
+    "ast_hash": "7db69bcfb628d45a873ad040c1dc45d3",
     "semantic_hash": ""
   },
   "ragnarok/ui/static/index.html": {
-    "mtime": 1797798740.63832,
-    "seen": 1797798790.8009846,
-    "ast_hash": "9a7dcca3be4e4843fd14f2af339790ae",
+    "mtime": 1797806108.4416945,
+    "seen": 1797806127.7481124,
+    "ast_hash": "7db69bcfb628d45a873ad040c1dc45d3",
     "semantic_hash": ""
   },
   "requirements.txt": {
@@ -1026,15 +1026,159 @@
     "semantic_hash": ""
   },
   "tests/test_openultron_upgrades.py": {
-    "mtime": 1797798853.0489213,
-    "seen": 1797798935.416663,
-    "ast_hash": "04826c24e62012bc1f3456f0ba1b399f",
+    "mtime": 1797804026.0702384,
+    "seen": 1797804042.3782833,
+    "ast_hash": "247abcb6297400997c4d9b90e74f9a31",
     "semantic_hash": ""
   },
   "OPENULTRON_VS_RAGNAROK.md": {
     "mtime": 1797798266.7084327,
     "seen": 1797798790.8009775,
     "ast_hash": "2ed3ed70b8e5291137debee1bc1efd50",
+    "semantic_hash": ""
+  },
+  "desktop-tauri/Cargo.toml": {
+    "mtime": 1797801758.2217915,
+    "seen": 1797801784.7082894,
+    "ast_hash": "e71166fe57d70389084b6833f5eefd82",
+    "semantic_hash": ""
+  },
+  "desktop-tauri/build.rs": {
+    "mtime": 1797801758.29279,
+    "seen": 1797801784.7082913,
+    "ast_hash": "1be34a5c61c2c35365de3dab14298f0b",
+    "semantic_hash": ""
+  },
+  "desktop-tauri/src/main.rs": {
+    "mtime": 1797801758.334789,
+    "seen": 1797801784.7082932,
+    "ast_hash": "65720ca557031d1ccee1337b9d8b81bb",
+    "semantic_hash": ""
+  },
+  "desktop-tauri/tauri.conf.json": {
+    "mtime": 1797803851.8429668,
+    "seen": 1797803915.5021467,
+    "ast_hash": "bc3abffe227a32152f0bef56aef83dd1",
+    "semantic_hash": ""
+  },
+  "ragnarok/desktop/app.py": {
+    "mtime": 1797804011.0053341,
+    "seen": 1797804042.3781395,
+    "ast_hash": "9065fc5908b7c03cd59a1c9e5bcc0d85",
+    "semantic_hash": ""
+  },
+  "ragnarok/desktop/pilot_guard.py": {
+    "mtime": 1797801757.9907963,
+    "seen": 1797801784.7083216,
+    "ast_hash": "925915ed89e1e57cf8951c88984b4adf",
+    "semantic_hash": ""
+  },
+  "scripts/install_desktop_app.sh": {
+    "mtime": 1797801758.1687925,
+    "seen": 1797801784.708439,
+    "ast_hash": "de2a5f4214d23c278ccaf285ed7a6e87",
+    "semantic_hash": ""
+  },
+  "ragnarok/agent/reasoning_harness.py": {
+    "mtime": 1797804019.3913813,
+    "seen": 1797804042.3781276,
+    "ast_hash": "05a4b77cbb7c1b64f7c1811886852b41",
+    "semantic_hash": ""
+  },
+  "ragnarok/desktop/overlay.py": {
+    "mtime": 1797804019.4173806,
+    "seen": 1797804042.3781407,
+    "ast_hash": "9bc9e18bccb88835c39118c6a3e26d0f",
+    "semantic_hash": ""
+  },
+  "ragnarok/voice/wake_daemon.py": {
+    "mtime": 1797804019.44038,
+    "seen": 1797804042.3782578,
+    "ast_hash": "a6d22b84577199b8cf0ecb4321995766",
+    "semantic_hash": ""
+  },
+  "RAGNAROK_COMPLETE_ARCHITECTURE.md": {
+    "mtime": 1797804424.1747122,
+    "seen": 1797806127.7480998,
+    "ast_hash": "f3adc364dae66f743b3dbb08be2b317a",
+    "semantic_hash": ""
+  },
+  "RAGNAROK_COMPLETE_ARCHITECTURE.pdf": {
+    "mtime": 1797804573.1785166,
+    "seen": 1797806127.748115,
+    "ast_hash": "7db8e87d315c548dd6e8e67ce8c501c2",
+    "semantic_hash": ""
+  },
+  "docs/architecture_pages/page_01_cover.pdf": {
+    "mtime": 1797804824.1901336,
+    "seen": 1797806127.748116,
+    "ast_hash": "e3d8a50036eea9ffa057d697365b9049",
+    "semantic_hash": ""
+  },
+  "docs/architecture_pages/page_02_executive_summary_and_architecture.pdf": {
+    "mtime": 1797804824.2781317,
+    "seen": 1797806127.748117,
+    "ast_hash": "0e0cdc1b5497ba66a6105ef9133a7251",
+    "semantic_hash": ""
+  },
+  "docs/architecture_pages/page_03_workflows_and_pipelines.pdf": {
+    "mtime": 1797804824.3491302,
+    "seen": 1797806127.748118,
+    "ast_hash": "0797f61e80768e0aad87490bea10b658",
+    "semantic_hash": ""
+  },
+  "docs/architecture_pages/page_04_er_diagram_and_databases.pdf": {
+    "mtime": 1797804824.4401283,
+    "seen": 1797806127.748119,
+    "ast_hash": "0165a3bab8f3f8f3aee55727888ba017",
+    "semantic_hash": ""
+  },
+  "docs/architecture_pages/page_05_llm_models_and_agent_subsystems.pdf": {
+    "mtime": 1797804824.5171266,
+    "seen": 1797806127.7481198,
+    "ast_hash": "b38c668dc81e06fb8590359fc62530f6",
+    "semantic_hash": ""
+  },
+  "docs/architecture_pages/page_06_skills_catalog.pdf": {
+    "mtime": 1797804824.595125,
+    "seen": 1797806127.7481208,
+    "ast_hash": "10028db9c21123cc9c0081b50d687e35",
+    "semantic_hash": ""
+  },
+  "docs/architecture_pages/page_07_api_routes_part1.pdf": {
+    "mtime": 1797804824.6121244,
+    "seen": 1797806127.7481217,
+    "ast_hash": "59c7ec1a136f2252ffbf3b19bd4fc09b",
+    "semantic_hash": ""
+  },
+  "docs/architecture_pages/page_08_api_routes_part2.pdf": {
+    "mtime": 1797804824.683123,
+    "seen": 1797806127.748123,
+    "ast_hash": "655955ed83d0cb62bbec897aeae98a96",
+    "semantic_hash": ""
+  },
+  "docs/architecture_pages/page_09_api_routes_part3.pdf": {
+    "mtime": 1797804824.7531216,
+    "seen": 1797806127.7481236,
+    "ast_hash": "0edd36c2a06a1569dac2cb35b3d89f8a",
+    "semantic_hash": ""
+  },
+  "docs/architecture_pages/page_10_mcp_security_and_desktop.pdf": {
+    "mtime": 1797804824.8081203,
+    "seen": 1797806127.7481246,
+    "ast_hash": "6527066914701d8ab54dc43bd7c0a384",
+    "semantic_hash": ""
+  },
+  "docs/architecture_pages/page_11_env_vars_and_commands.pdf": {
+    "mtime": 1797804824.8881187,
+    "seen": 1797806127.7481256,
+    "ast_hash": "36d3dee49de4b544d23a31eb2c9c809a",
+    "semantic_hash": ""
+  },
+  "docs/architecture_pages/page_12_notes_and_overflow.pdf": {
+    "mtime": 1797804824.9351177,
+    "seen": 1797806127.7481265,
+    "ast_hash": "b4363fc7ead9063cac3198bd9eed6970",
     "semantic_hash": ""
   },
   "package-lock.json": {

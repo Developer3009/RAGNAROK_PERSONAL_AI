@@ -382,3 +382,216 @@ class TestServerAndUIUpgrades:
         assert "/static/three.min.js" in static_html
         assert "ajax.googleapis.com" not in static_html
         assert static_html == root_html
+
+    def test_desktop_app_launcher_pilot_guard_and_voice_apps(self, tmp_path):
+        from ragnarok.desktop import app as desktop_app
+        from ragnarok.desktop.pilot_guard import PilotAbortGuard
+        from ragnarok.skills.open_browser import parse_voice_command
+
+        # Expanded voice app triggers
+        assert parse_voice_command("open vs code") == {"target": "desktop", "app_name": "vs code"}
+        assert parse_voice_command("launch system monitor") == {"target": "desktop", "app_name": "system monitor"}
+        assert parse_voice_command("open files") == {"target": "desktop", "app_name": "files"}
+
+        # Pilot abort guard: self-Esc ignored, double-Esc aborts, mouse move >= 40px aborts
+        import time as _t
+        base = _t.monotonic()
+        guard = PilotAbortGuard(moved_px=40.0, esc_window_sec=1.0)
+        guard.mark_self_escape(grace_sec=0.5)
+        assert guard.record_esc_press(now=base + 0.1) is False
+        assert guard.record_esc_press(now=base + 2.0) is False
+        assert guard.record_esc_press(now=base + 2.4) is True
+        assert guard.is_aborted is True
+
+        guard2 = PilotAbortGuard(moved_px=40.0)
+        guard2.record_ai_cursor(100, 100)
+        assert guard2.check_mouse_moved(110, 110) is False
+        assert guard2.check_mouse_moved(200, 100) is True
+
+        # Single-instance lockfile & XDG .desktop generator
+        lock = tmp_path / "desktop.lock"
+        assert desktop_app.acquire_single_instance_lock(lock) is True
+        desktop_app.release_single_instance_lock(lock)
+        assert not lock.exists()
+        entry = desktop_app.build_desktop_entry(port=8000)
+        assert "Name=Ragnarok AI" in entry and "ragnarok.desktop.app" in entry
+
+    def test_reasoning_harness_and_think_extraction(self):
+        from ragnarok.agent.loop import AgentLoop
+        from ragnarok.agent.reasoning_harness import ReasoningHarness, extract_think_blocks
+        from ragnarok.memory.recall import MemoryStore
+
+        # extract_think_blocks separates private reasoning from final answer
+        clean, thoughts = extract_think_blocks(
+            "<think>Step 1: check intent.\nStep 2: verify.</think>\nFinal clean answer."
+        )
+        assert clean == "Final clean answer."
+        assert len(thoughts) == 1 and "Step 1" in thoughts[0]
+
+        clean_none, thoughts_none = extract_think_blocks("No think tags here.")
+        assert clean_none == "No think tags here." and thoughts_none == []
+
+        # ReasoningHarness deliberation & guidance
+        h = ReasoningHarness(use_local_router=False)
+        t = h.deliberate("click the pause button on youtube", available_tools=["web_agent", "open_browser"])
+        assert t.intent == "browser_control"
+        assert t.effort == "hard"
+        assert t.risk_tier == "high"
+        assert "web_agent" in t.suggested_tools
+        guidance = h.format_prompt_guidance(t)
+        assert "PRE-CALL REASONING HARNESS" in guidance and "web_agent" in guidance
+
+        tt = h.deliberate_tool("web_agent", {"action": "click", "target": "pause"}, risk_level="high")
+        assert tt.phase == "pre_tool" and tt.risk_tier == "high"
+
+        # AgentLoop.chat_stream emits thinking events and strips <think> from answer
+        reg = SkillRegistry()
+        reg.load_all()
+        loop = AgentLoop(registry=reg, memory_fn=lambda _: "")
+        loop.enable_reasoning_harness = True
+        with patch(
+            "ragnarok.agent.loop.llm.chat_with_tools",
+            return_value=llm.ChatToolResult(
+                tool_calls=[],
+                final_content="<think>Check time first? No, simple greeting.</think>Hello there!",
+            ),
+        ):
+            events = list(loop.chat_stream("hello"))
+
+        think_events = [e["data"] for e in events if e.get("event") == "thinking"]
+        assert any(d["phase"] == "pre_llm" for d in think_events)
+        assert any(d["phase"] == "model_think" for d in think_events)
+        done_ev = next(e["result"] for e in events if e.get("event") == "done")
+        assert done_ev.answer == "Hello there!"
+        assert "<think>" not in done_ev.answer
+
+        # /api/settings toggles reasoning_harness live
+        client = TestClient(app, base_url="http://127.0.0.1:8000")
+        headers = {"X-Ragnarok-Token": _rotator.active_token}
+        r_get = client.get("/api/settings", headers=headers)
+        assert r_get.status_code == 200
+        orig = r_get.json()["safety"]["reasoning_harness"]
+        try:
+            r_off = client.post("/api/settings", headers=headers, json={"reasoning_harness": False})
+            assert r_off.status_code == 200 and r_off.json()["reasoning_harness"] is False
+            r_on = client.post("/api/settings", headers=headers, json={"reasoning_harness": True})
+            assert r_on.status_code == 200 and r_on.json()["reasoning_harness"] is True
+        finally:
+            client.post("/api/settings", headers=headers, json={"reasoning_harness": orig})
+
+    def test_ollama_kv_keep_alive_until_shutdown(self):
+        # Default policy keeps model & KV cache loaded until assistant closes (-1)
+        assert llm.ollama_keep_alive_value() == -1
+
+        captured: list[dict] = []
+
+        class _FakeResp:
+            status_code = 200
+            text = ""
+            def raise_for_status(self): pass
+            def json(self):
+                return {"message": {"content": "ok"}, "eval_count": 3}
+
+        class _FakeClient:
+            def __init__(self, *a, **kw): pass
+            def __enter__(self): return self
+            def __exit__(self, *a): pass
+            def post(self, url, json=None, **kw):
+                captured.append({"url": url, "json": json})
+                return _FakeResp()
+
+        with patch("ragnarok.llm._make_client", return_value=_FakeClient()), \
+             patch("ragnarok.llm._active_provider", return_value="ollama"):
+            llm.chat([{"role": "user", "content": "hi"}], model="gemma3:4b")
+
+        assert captured and captured[0]["url"] == "/api/chat"
+        assert captured[0]["json"]["keep_alive"] == -1
+
+        # Shutdown unloads pinned models with keep_alive=0
+        unload_calls: list[dict] = []
+
+        class _FakeUnloadClient:
+            def __init__(self, *a, **kw): pass
+            def __enter__(self): return self
+            def __exit__(self, *a): pass
+            def post(self, url, json=None, **kw):
+                unload_calls.append({"url": url, "json": json})
+                return _FakeResp()
+
+        with patch("ragnarok.llm.httpx.Client", return_value=_FakeUnloadClient()):
+            unloaded = llm.unload_ollama_models(["gemma3:4b"])
+
+        assert unloaded == ["gemma3:4b"]
+        assert unload_calls and unload_calls[0]["json"]["keep_alive"] == 0
+
+        # /api/settings exposes KV keep-alive status
+        client = TestClient(app, base_url="http://127.0.0.1:8000")
+        headers = {"X-Ragnarok-Token": _rotator.active_token}
+        r = client.get("/api/settings", headers=headers)
+        assert r.status_code == 200
+        assert r.json()["models"]["keep_alive"] == -1
+        assert r.json()["models"]["kv_keep_until_exit"] is True
+
+    def test_wake_daemon_and_floating_overlay_pill(self):
+        from ragnarok.desktop import app as desktop_app, overlay
+        from ragnarok.voice.wake_daemon import WakeWordDaemon, match_wake_phrase
+
+        # Wake phrase matching (exact, prefix, homophones, trailing command, non-match)
+        assert match_wake_phrase("Hey June, open settings") == (True, "open settings")
+        assert match_wake_phrase("joon what time is it") == (True, "what time is it")
+        assert match_wake_phrase("June") == (True, "")
+        assert match_wake_phrase("just checking email") == (False, "")
+
+        # RMS-gated WakeWordDaemon skips silence, transcribes voiced utterance, honors cooldown
+        wakes: list[str] = []
+        transcripts: list[str] = []
+        daemon = WakeWordDaemon(
+            rms_threshold=0.01,
+            silence_sec=0.2,
+            cooldown_sec=2.0,
+            on_wake=wakes.append,
+            on_transcript=transcripts.append,
+            transcribe_fn=lambda _audio: "Hey June, open terminal",
+        )
+        silent = np.zeros(1600, dtype=np.float32)
+        voiced = np.full(1600, 0.05, dtype=np.float32)
+
+        assert daemon.process_chunk(silent, now=10.0) == (False, "")
+        assert daemon.utterances_checked == 0
+
+        # Feed voiced chunk (>= 0.25s total with pre-roll + silence)
+        daemon.process_chunk(voiced, now=10.1)
+        daemon.process_chunk(voiced, now=10.2)
+        daemon.process_chunk(silent, now=10.3)
+        woke, trailing = daemon.process_chunk(silent, now=10.4)
+        assert woke is True and trailing == "open terminal"
+        assert wakes == ["open terminal"]
+        assert daemon.wake_count == 1
+
+        # Inside cooldown window -> suppressed
+        daemon.process_chunk(voiced, now=10.6)
+        daemon.process_chunk(voiced, now=10.7)
+        daemon.process_chunk(silent, now=10.8)
+        woke2, _ = daemon.process_chunk(silent, now=10.9)
+        assert woke2 is False and daemon.wake_count == 1
+
+        # Floating overlay helpers & API client
+        assert "RagnarokPill" in overlay.build_overlay_stylesheet()
+        assert isinstance(overlay.is_overlay_available(), bool)
+
+        class _MockResp:
+            status_code = 200
+            def raise_for_status(self): pass
+            def json(self): return {"token": "tok", "answer": "All good!"}
+
+        class _MockClient:
+            def get(self, *a, **kw): return _MockResp()
+            def post(self, *a, **kw): return _MockResp()
+
+        overlay._CACHED_TOKENS.clear()
+        with patch("ragnarok.desktop.overlay._get_overlay_client", return_value=_MockClient()):
+            assert overlay.ask_ragnarok_api("status") == "All good!"
+
+        diag = desktop_app.RagnarokDesktopApp().diagnostics()
+        assert "overlay_available" in diag and "wake_daemon" in diag
+

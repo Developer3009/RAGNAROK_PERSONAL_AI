@@ -25,7 +25,9 @@ Security hardening applied:
 
 from __future__ import annotations
 
+import atexit
 import base64
+from contextlib import asynccontextmanager
 import json
 import logging
 import os
@@ -218,7 +220,7 @@ _token_ws_clients: list[WebSocket] = []
 # ── Global Application State ──────────────────────────────────────────────────
 class AppState:
     def __init__(self) -> None:
-        self.approval_manager = ApprovalManager()
+        self.approval_manager = ApprovalManager(auto_approve=settings.auto_approve)
         self.permission_manager = PermissionManager(
             role=settings.active_role,
             roles_config=getattr(settings, "roles_config", None),
@@ -273,6 +275,26 @@ class AppState:
 
 state = AppState()
 
+_SHUTDOWN_UNLOADED = False
+
+
+def _shutdown_unload_ollama_once() -> None:
+    global _SHUTDOWN_UNLOADED
+    if _SHUTDOWN_UNLOADED or settings.ollama_keep_alive != -1:
+        return
+    _SHUTDOWN_UNLOADED = True
+    from ragnarok import llm as _llm
+    _llm.unload_ollama_models()
+
+
+@asynccontextmanager
+async def _app_lifespan(_app: FastAPI):
+    yield
+    _shutdown_unload_ollama_once()
+
+
+atexit.register(_shutdown_unload_ollama_once)
+
 # ── FastAPI App Setup ─────────────────────────────────────────────────────────
 app = FastAPI(
     title="Ragnarok Local AI Interface",
@@ -281,6 +303,7 @@ app = FastAPI(
     docs_url=None,
     redoc_url=None,
     openapi_url=None,
+    lifespan=_app_lifespan,
     dependencies=[Depends(require_local_origin)],
 )
 
@@ -300,12 +323,15 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
         response.headers["Content-Security-Policy"] = (
             "default-src 'self'; "
             "script-src 'self' 'unsafe-inline' 'unsafe-eval' https://cdn.tailwindcss.com "
-            "https://cdn.jsdelivr.net https://cdnjs.cloudflare.com; "
+            "https://cdn.jsdelivr.net; "
             "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; "
             "font-src 'self' https://fonts.gstatic.com; "
             "connect-src 'self' ws://localhost:* ws://127.0.0.1:*; "
             "img-src 'self' data: blob:; "
             "media-src 'self' blob:; "
+            "object-src 'none'; "
+            "base-uri 'self'; "
+            "form-action 'self'; "
             "frame-ancestors 'none';"
         )
         response.headers["Permissions-Policy"] = "geolocation=(), camera=(self), microphone=(self), payment=()"
@@ -410,6 +436,8 @@ class ApprovalActionRequest(BaseModel):
 class SettingsUpdateRequest(BaseModel):
     active_role: Optional[str] = None
     approval_timeout_sec: Optional[float] = None
+    auto_approve: Optional[bool] = None
+    reasoning_harness: Optional[bool] = None
     daily_brief_time: Optional[str] = None
 
 
@@ -443,6 +471,10 @@ def get_system_status(_: str = Depends(verify_token)) -> dict[str, Any]:
         "allowed_folders": [str(f) for f in settings.allowed_folders],
         "registered_skills": [s.manifest.name for s in state.registry.all_skills()],
         "pending_approvals_count": len(state.approval_manager.get_pending_requests()),
+        "auto_approve": bool(state.approval_manager.auto_approve),
+        "reasoning_harness": bool(state.agent.enable_reasoning_harness),
+        "ollama_keep_alive": settings.ollama_keep_alive,
+        "kv_keep_until_exit": settings.ollama_keep_alive == -1,
     }
 
 
@@ -1433,10 +1465,16 @@ def get_settings(_: str = Depends(verify_token)) -> dict[str, Any]:
             "main": settings.model_main,
             "small": settings.model_small,
             "embed": settings.model_embed,
+            "keep_alive": settings.ollama_keep_alive,
+            "kv_keep_until_exit": settings.ollama_keep_alive == -1,
         },
         "safety": {
             "default_risk_level": settings.default_risk_level,
-            "approval_timeout_sec": settings.approval_timeout_sec,
+            "approval_timeout_sec": state.approval_manager.timeout_sec,
+            "auto_approve": bool(state.approval_manager.auto_approve),
+            "reasoning_harness": bool(state.agent.enable_reasoning_harness),
+            "ollama_keep_alive": settings.ollama_keep_alive,
+            "kv_keep_until_exit": settings.ollama_keep_alive == -1,
         },
         "permissions": {
             "active_role": settings.active_role,
@@ -1466,11 +1504,23 @@ def update_settings(
             state.permission_manager.role = req.active_role
     if req.approval_timeout_sec is not None:
         state.approval_manager.timeout_sec = req.approval_timeout_sec
+    if req.auto_approve is not None:
+        state.approval_manager.auto_approve = bool(req.auto_approve)
+    if req.reasoning_harness is not None:
+        val = bool(req.reasoning_harness)
+        state.agent.enable_reasoning_harness = val
+        os.environ["RAGNAROK_REASONING_HARNESS"] = "true" if val else "false"
+        for sess_agent in list(state.sessions._agents.values()):
+            sess_agent.enable_reasoning_harness = val
     active_r = getattr(state.permission_manager, "role", None) or getattr(state.permission_manager, "active_role", settings.active_role)
     return {
         "status": "updated",
         "active_role": active_r,
         "approval_timeout_sec": state.approval_manager.timeout_sec,
+        "auto_approve": bool(state.approval_manager.auto_approve),
+        "reasoning_harness": bool(state.agent.enable_reasoning_harness),
+        "ollama_keep_alive": settings.ollama_keep_alive,
+        "kv_keep_until_exit": settings.ollama_keep_alive == -1,
     }
 
 @app.get("/api/security/token")

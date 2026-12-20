@@ -105,7 +105,7 @@ class SileroVAD:
     Falls back to energy-based VAD if torch is unavailable.
     """
 
-    def __init__(self, threshold: float = 0.5) -> None:
+    def __init__(self, threshold: float = 0.28) -> None:
         self._threshold = threshold
         self._model = None
         self._utils = None
@@ -145,7 +145,7 @@ class SileroVAD:
             return self._energy_vad(audio_chunk)
 
     @staticmethod
-    def _energy_vad(audio_chunk: "np.ndarray", threshold: float = 0.01) -> bool:
+    def _energy_vad(audio_chunk: "np.ndarray", threshold: float = 0.004) -> bool:
         """Simple RMS energy voice activity detection."""
         try:
             import numpy as np
