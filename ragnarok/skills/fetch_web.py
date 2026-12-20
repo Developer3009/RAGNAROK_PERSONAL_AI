@@ -46,35 +46,36 @@ _MAX_CHARS_CAP = 16_000
 
 
 def execute(url: str, max_length: int = _MAX_CHARS_DEFAULT, wrap_untrusted: bool = False) -> str:
+    from ragnarok.safety.ssrf import SSRFBlockedError, check_ssrf, safe_stream_get
+
     url = (url or "").strip().strip("'\"")
     if not (url.startswith("http://") or url.startswith("https://")):
         return "Error: URL must start with http:// or https://"
 
+    try:
+        check_ssrf(url)
+    except SSRFBlockedError as exc:
+        return f"Error: SSRF blocked request to {url} — {exc}"
+
     max_length = min(max_length, _MAX_CHARS_CAP)
 
     try:
-        with httpx.Client(timeout=10.0, follow_redirects=True) as client:
+        with httpx.Client(timeout=10.0, follow_redirects=False) as client:
             from unittest.mock import Mock
-            # If client.get is mocked (e.g. in unit tests) and client.stream is not mocked:
+            # Preserve unit-test compatibility when client.get is mocked
             if isinstance(getattr(client, "get", None), Mock) and not isinstance(getattr(client, "stream", None), Mock):
                 resp = client.get(url, headers={"User-Agent": "RagnarokLocalAgent/0.8"})
                 resp.raise_for_status()
                 text = resp.text
             else:
-                chunks: list[bytes] = []
-                total = 0
-                with client.stream(
-                    "GET", url,
+                _, final_url, raw_bytes = safe_stream_get(
+                    client,
+                    url,
                     headers={"User-Agent": "RagnarokLocalAgent/0.8"},
-                ) as r:
-                    r.raise_for_status()
-                    for chunk in r.iter_bytes(chunk_size=8192):
-                        chunks.append(chunk)
-                        total += len(chunk)
-                        if total >= _MAX_RESPONSE_BYTES:
-                            logger.warning("fetch_web: response exceeded %d bytes, truncating", _MAX_RESPONSE_BYTES)
-                            break
-                raw_bytes = b"".join(chunks)
+                    max_redirects=5,
+                    max_bytes=_MAX_RESPONSE_BYTES,
+                )
+                url = final_url
                 text = raw_bytes.decode("utf-8", errors="replace")
 
         if len(text) > max_length:
@@ -85,6 +86,8 @@ def execute(url: str, max_length: int = _MAX_CHARS_DEFAULT, wrap_untrusted: bool
             return PromptInjectionDefender.wrap_untrusted(text, source=url)
         return text
 
+    except SSRFBlockedError as exc:
+        return f"Error: SSRF blocked redirect from {url} — {exc}"
     except httpx.HTTPStatusError as exc:
         return f"Error: HTTP {exc.response.status_code} from {url}"
     except httpx.TimeoutException:

@@ -3,29 +3,21 @@ ragnarok/agent/loop.py
 ───────────────────────
 The core agent loop for Ragnarok.
 
-Flow per turn:
-  1. Add user message to history.
-  2. Optionally create a multi-step Plan if the request is complex (Phase 4).
-  3. Inject recalled memories + active plan context into system prompt.
-  4. Call LLM with tool list.
-  5. If LLM wants a tool:
-       a. Validate call against schema — on failure, send error back to LLM.
-       b. Rate limiter check — sliding window per tool (Phase 5).
-       c. Permission check — explicit allow/deny/max_calls policy (Phase 5).
-       d. Doom-loop check — block repeated identical failures (Phase 4).
-       e. Risk check — high-risk pauses for approval (Phase 5 audit logged).
-       f. Execute tool safely, log audit event & latency.
-       g. Record call in RateLimiter, PermissionManager, and DoomLoopDetector.
-       h. Generate CorrectionAdvice on error (Phase 4).
-       i. Advance plan step on success (Phase 4).
-       j. Append tool result to history.
-       k. Loop back to step 4 (up to max_steps).
-  6. When LLM gives a final answer, return it.
-  7. Never loop forever — enforce max_steps hard cap.
+Upgraded with OpenUltron parity:
+  - Cache-stable SystemPromptBuilder + per-request contextvars timezone grounding.
+  - Native multi-step tool calling: preserves assistant `tool_calls` and `tool_call_id`.
+  - Live ModelRouter & smart routing (fixes previous shadowing bug).
+  - Centralized security enforcement in `_execute_single_tool`:
+      schema validation -> rate limit -> RBAC permissions -> owner_lock ->
+      taint sink policy -> LoopGuard/doom-loop -> approval -> execution ->
+      taint recording -> untrusted boundary fencing -> ErrorDiagnoser advice.
+  - Fast paths (screen/web_agent/open_browser/URL fallback) gated through security checks.
+  - Structured `effort` / `tool_call` / `tool_result` SSE events.
 """
 
 from __future__ import annotations
 
+import json
 import logging
 import re
 import time
@@ -38,20 +30,21 @@ from ragnarok.agent.planning import Plan, Planner
 from ragnarok.agent.self_correction import DoomLoopDetector, ErrorDiagnoser
 from ragnarok.config import settings
 from ragnarok.logging_setup import log_tool_event
+from ragnarok.prompt.builder import SystemPromptBuilder
+from ragnarok.safety import owner_lock
 from ragnarok.safety.audit import AuditLogger, audit_logger as _default_audit_logger
 from ragnarok.safety.permissions import PermissionManager
+from ragnarok.safety.prompt_injection import PromptInjectionDefender
 from ragnarok.safety.rate_limiter import RateLimiter
+from ragnarok.safety.secret_masker import SecretMasker
+from ragnarok.safety.taint import TaintSet
 from ragnarok.skills.registry import SkillRegistry, registry as _default_registry
 
 logger = logging.getLogger(__name__)
 
-# System prompt template — memories and plan context are injected at placeholders
-_SYSTEM_TEMPLATE = """\
-You are Ragnarok, a local AI assistant running entirely on this device.
-You have access to tools — use them when they help answer the user's request.
-Be concise, accurate, and honest about uncertainty.
-
-{memories}{plan_context}"""
+_EXTERNAL_UNTRUSTED_TOOLS = frozenset({
+    "fetch_web", "email_client", "tavily_news", "web_agent", "read_file", "rag_search",
+})
 
 
 @dataclass
@@ -60,8 +53,8 @@ class AgentResult:
     steps_taken: int
     tool_calls_made: list[str] = field(default_factory=list)
     latency_ms: float = 0.0
-    stopped_early: bool = False   # True if max_steps was hit
-    plan: Plan | None = None      # The plan used this turn (if any)
+    stopped_early: bool = False
+    plan: Plan | None = None
 
 
 _INTERACTIVE_BROWSER_VERBS = re.compile(
@@ -81,7 +74,6 @@ _SITE_START_URLS = (
     ("spotify", "https://open.spotify.com"),
     ("wikipedia", "https://en.wikipedia.org"),
 )
-
 
 _SCREEN_CONTEXT_RE = re.compile(
     r"\b(shared\s+screen|my\s+screen|on\s+screen|on\s+the\s+screen|"
@@ -111,22 +103,29 @@ def _detect_interactive_browser_url(user_input: str, live_active: bool) -> str |
     return None
 
 
-class AgentLoop:
-    """
-    Stateful agent that manages one conversation session.
+def _estimate_effort(user_input: str, has_plan: bool) -> str:
+    """Lightweight thinking-effort label driving UI orb animations."""
+    if has_plan:
+        return "hard"
+    words = len((user_input or "").split())
+    if words <= 6:
+        return "easy"
+    if words > 20 or any(k in user_input.lower() for k in ("analyze", "debug", "compare", "architect", "prove")):
+        return "hard"
+    return "normal"
 
-    Args:
-        registry:           SkillRegistry to use (defaults to module-level singleton).
-        approval_cb:        Optional callback(skill_name, args) → bool for high-risk
-                            approval. If None, high-risk tools are blocked.
-        memory_fn:          Optional callable(user_text) → str that returns injected
-                            memory context.
-        enable_planning:    Whether to use the Planner for complex multi-step tasks
-                            (Phase 4). Defaults to True.
-        permission_manager: Optional PermissionManager instance for ACL checks (Phase 5).
-        rate_limiter:       Optional RateLimiter instance for call throttling (Phase 5).
-        audit_logger:       Optional AuditLogger instance for audit trail (Phase 5).
-    """
+
+def _strip_leaked_tool_markup(text: str) -> str:
+    """Strip any stray <tool_call>/<function=...> tags before showing final answer to user/TTS."""
+    if not text:
+        return text
+    cleaned = re.sub(r"<tool_call>[\s\S]*?</tool_call>", "", text, flags=re.IGNORECASE)
+    cleaned = re.sub(r"<function=[^>]+>[\s\S]*?</function>", "", cleaned, flags=re.IGNORECASE)
+    return cleaned.strip() or text.strip()
+
+
+class AgentLoop:
+    """Stateful agent managing one conversation session with defense-in-depth."""
 
     def __init__(
         self,
@@ -142,23 +141,26 @@ class AgentLoop:
         self._approval_cb = approval_cb
         self._memory_fn = memory_fn
         self._enable_planning = enable_planning
-        self._permissions = permission_manager or PermissionManager()
+        self._permissions = permission_manager or PermissionManager(
+            role=settings.active_role,
+            roles_config=settings.roles_config if hasattr(settings, "roles_config") else None,
+        )
         self._rate_limiter = rate_limiter or RateLimiter()
         self._audit = audit_logger or _default_audit_logger
 
         self._history = MessageHistory()
         self._planner = Planner(use_llm=True)
         self._doom_detector = DoomLoopDetector(max_consecutive_failures=2)
+        self._taint = TaintSet()
         self._active_plan: Plan | None = None
+        self.model_override: str | None = None
+        self.workspace_path: str | None = None
 
         self._audit.log_session_start()
 
     # ── Public API ─────────────────────────────────────────────────────────────
 
     def chat(self, user_input: str, model: str | None = None) -> AgentResult:
-        """
-        Process one user turn and return the agent's final answer.
-        """
         final_result: AgentResult | None = None
         for ev in self.chat_stream(user_input, model=model):
             if ev.get("event") == "done":
@@ -167,16 +169,10 @@ class AgentLoop:
         return final_result
 
     def chat_stream(self, user_input: str, model: str | None = None) -> Generator[dict[str, Any], None, None]:
-        """
-        Process one user turn, yielding structured progress/token events and ending with
-        {"event": "done", "result": AgentResult, ...}.
-        """
         t_start = time.perf_counter()
         self._history.add_user(user_input)
-        yield {"event": "status", "data": {"phase": "thinking"}}
-
-        if model is None:
-            model = llm.select_model_for_task(user_input)
+        explicit = model or self.model_override
+        yield {"event": "status", "data": {"phase": "thinking", "effort": _estimate_effort(user_input, False)}}
 
         # Shared Screen Vision Context + Suggestions + Optional Web Agent Execution
         if _SCREEN_CONTEXT_RE.search(user_input):
@@ -210,8 +206,11 @@ class AgentLoop:
                     task_to_run = vis.get("recommended_web_task") or user_input
                     start_url = vis.get("detected_url") or ("current" if web_agent.is_live_browser_active() else "")
                     if start_url:
-                        yield {"event": "tool_call", "data": {"name": "web_agent", "arguments": {"task": task_to_run, "url": start_url}}}
-                        act_out = web_agent.run_live({"task": f"{user_input}\nScreen context: {vis.get('context_summary', '')}", "url": start_url, "max_steps": 12})
+                        wa_args = {"task": f"{user_input}\nScreen context: {vis.get('context_summary', '')}", "url": start_url, "max_steps": 12, "live": True}
+                        yield {"event": "tool_call", "data": {"name": "web_agent", "arguments": wa_args}}
+                        act_out = self._run_gated_callable(
+                            "web_agent", wa_args, "high", lambda a: web_agent.run_live(a)
+                        )
                         tools_used.append("web_agent")
                         reply_parts.append(f"**Web Agent Action:**\n{act_out}")
 
@@ -230,7 +229,7 @@ class AgentLoop:
             except Exception as exc:
                 logger.warning("Screen context inspection skipped (%s)", exc)
 
-        # Interactive live browser actions (play, click, like, subscribe, scroll, fill, tabs)
+        # Interactive live browser actions (gated through permissions/rate-limit/taint/approval/audit)
         from ragnarok.skills import open_browser, web_agent
         interactive_url = _detect_interactive_browser_url(
             user_input, web_agent.is_live_browser_active()
@@ -238,11 +237,11 @@ class AgentLoop:
         if interactive_url:
             wa_args = {"task": user_input, "url": interactive_url, "max_steps": 12, "live": True}
             yield {"event": "tool_call", "data": {"name": "web_agent", "arguments": wa_args}}
-            res_text = web_agent.run_live(wa_args)
+            res_text = self._run_gated_callable(
+                "web_agent", wa_args, "high", lambda a: web_agent.run_live(a)
+            )
             self._history.add_assistant(res_text)
-            self._audit.log_tool_call("web_agent", wa_args, risk_level="high")
-            log_tool_event(logger, "direct_call", "web_agent", arguments=wa_args)
-            yield {"event": "tool_result", "data": {"name": "web_agent", "result": res_text}}
+            yield {"event": "tool_result", "data": {"name": "web_agent", "result": res_text[:500]}}
             yield {"event": "token", "data": {"token": res_text}}
             res = AgentResult(
                 answer=res_text,
@@ -253,15 +252,15 @@ class AgentLoop:
             yield {"event": "done", "result": res}
             return
 
-        # Direct voice/browser action commands (e.g. "open youtube and search working of LLM")
+        # Direct voice/browser action commands (gated through security checks)
         voice_cmd = open_browser.parse_voice_command(user_input)
         if voice_cmd:
             yield {"event": "tool_call", "data": {"name": "open_browser", "arguments": voice_cmd}}
-            res_text = open_browser.run(voice_cmd)
+            res_text = self._run_gated_callable(
+                "open_browser", voice_cmd, "low", lambda a: open_browser.run(a)
+            )
             self._history.add_assistant(res_text)
-            self._audit.log_tool_call("open_browser", voice_cmd, risk_level="low")
-            log_tool_event(logger, "direct_call", "open_browser", arguments=voice_cmd)
-            yield {"event": "tool_result", "data": {"name": "open_browser", "result": res_text}}
+            yield {"event": "tool_result", "data": {"name": "open_browser", "result": res_text[:500]}}
             yield {"event": "token", "data": {"token": res_text}}
             res = AgentResult(
                 answer=res_text,
@@ -272,16 +271,12 @@ class AgentLoop:
             yield {"event": "done", "result": res}
             return
 
-        # ── Phase 4: Optionally create a plan ──────────────────────────────────
+        # ── Planning ───────────────────────────────────────────────────────────
         if self._enable_planning and self._planner.should_plan(user_input):
             available_tools = list(self._registry._skills.keys())
             try:
                 self._active_plan = self._planner.create_plan(
                     user_input, available_tools=available_tools
-                )
-                logger.info(
-                    "Plan created: %d steps for goal=%r",
-                    len(self._active_plan.steps), user_input[:60],
                 )
                 yield {
                     "event": "plan",
@@ -296,9 +291,16 @@ class AgentLoop:
         else:
             self._active_plan = None
 
+        yield {"event": "status", "data": {"phase": "thinking", "effort": _estimate_effort(user_input, bool(self._active_plan))}}
+
         system_prompt = self._build_system_prompt(user_input)
         tools = self._registry.as_ollama_tools()
-        routed_model = llm.ModelRouter.select_model(user_input, explicit_model=model)
+
+        # Fix dead ModelRouter: only pass explicit_model when caller/session explicitly requested one
+        routed_model: str | None = explicit
+        if routed_model is None:
+            candidate = llm.ModelRouter.select_model(user_input, explicit_model=None)
+            routed_model = candidate if isinstance(candidate, str) else None
 
         steps = 0
         tool_calls_made: list[str] = []
@@ -308,6 +310,9 @@ class AgentLoop:
             steps += 1
             logger.debug("Agent loop step %d/%d", steps, settings.max_steps)
 
+            # Progressive context compression before hitting context limits
+            self._history.compress_context()
+
             result = llm.chat_with_tools(
                 messages=self._history.as_dicts(),
                 tools=tools,
@@ -316,22 +321,24 @@ class AgentLoop:
             )
 
             if not result.has_tool_calls:
-                answer = result.final_content or "(no response)"
+                answer = _strip_leaked_tool_markup(result.final_content or "(no response)")
 
-                # Fallback: if the LLM output a URL without explicitly invoking open_browser
+                # Gated URL fallback (runs through permissions/rate-limit/audit)
                 url_match = re.search(r"(https?://\S+)", answer)
                 if url_match and "open_browser" not in tool_calls_made:
                     lower_input = user_input.lower()
                     if any(k in lower_input for k in ("open", "search", "play", "watch", "visit", "go to", "launch", "yt", "youtube")) or "youtube.com" in url_match.group(1) or "youtu.be" in url_match.group(1):
                         found_url = url_match.group(1).rstrip(".,)]>'\"")
-                        open_browser.run({"url": found_url})
+                        self._run_gated_callable(
+                            "open_browser", {"url": found_url}, "low", lambda a: open_browser.run(a)
+                        )
                         tool_calls_made.append("open_browser")
 
                 self._history.add_assistant(answer)
                 if self._active_plan:
                     self._active_plan.advance_step(result=answer[:120])
 
-                # Stream tokens in small chunks for responsive UI updates
+                # Stream smoothly in word chunks preserving exact content
                 for idx in range(0, len(answer), 24):
                     yield {"event": "token", "data": {"token": answer[idx:idx + 24]}}
 
@@ -345,15 +352,29 @@ class AgentLoop:
                 yield {"event": "done", "result": res}
                 return
 
-            # ── Process tool calls ─────────────────────────────────────────────
-            for tc in result.tool_calls:
+            # Preserve structured assistant tool_calls for multi-step native OpenAI/NIM APIs
+            oai_tool_calls = []
+            for idx, tc in enumerate(result.tool_calls):
+                tc_id = getattr(tc, "id", "") or f"call_{steps}_{idx}"
+                oai_tool_calls.append({
+                    "id": tc_id,
+                    "type": "function",
+                    "function": {
+                        "name": tc.name,
+                        "arguments": json.dumps(tc.arguments, ensure_ascii=False),
+                    },
+                })
+            self._history.add_assistant_tool_calls(oai_tool_calls, content=result.final_content or "")
+
+            for idx, tc in enumerate(result.tool_calls):
                 tool_name = tc.name
                 args = tc.arguments
+                tc_id = oai_tool_calls[idx]["id"]
                 tool_calls_made.append(tool_name)
-                yield {"event": "tool_call", "data": {"name": tool_name, "arguments": args}}
+                yield {"event": "tool_call", "data": {"name": tool_name, "arguments": SecretMasker.mask_dict(args)}}
                 tool_result = self._execute_single_tool(tool_name, args)
-                self._history.add_tool_result(tool_name, tool_result)
-                yield {"event": "tool_result", "data": {"name": tool_name, "result": tool_result[:500]}}
+                self._history.add_tool_result(tool_name, tool_result, tool_call_id=tc_id)
+                yield {"event": "tool_result", "data": {"name": tool_name, "result": SecretMasker.mask_text(tool_result)[:500]}}
 
             if self._active_plan:
                 system_prompt = self._build_system_prompt(user_input)
@@ -365,11 +386,12 @@ class AgentLoop:
             model=routed_model,
             system=system_prompt + "\n\nYou have reached the step limit. Give the best answer you can now.",
         )
-        self._history.add_assistant(final.content)
-        for idx in range(0, len(final.content), 24):
-            yield {"event": "token", "data": {"token": final.content[idx:idx + 24]}}
+        final_text = _strip_leaked_tool_markup(final.content)
+        self._history.add_assistant(final_text)
+        for idx in range(0, len(final_text), 24):
+            yield {"event": "token", "data": {"token": final_text[idx:idx + 24]}}
         res = AgentResult(
-            answer=final.content,
+            answer=final_text,
             steps_taken=steps,
             tool_calls_made=tool_calls_made,
             latency_ms=(time.perf_counter() - t_start) * 1000,
@@ -378,16 +400,68 @@ class AgentLoop:
         )
         yield {"event": "done", "result": res}
 
+    def _run_gated_callable(
+        self,
+        tool_name: str,
+        args: dict[str, Any],
+        risk_level: str,
+        fn: Callable[[dict[str, Any]], str],
+    ) -> str:
+        """Apply owner_lock, rate limit, RBAC, taint sink check, approval, and audit to fast-path calls."""
+        safe_args = SecretMasker.mask_dict(args)
+        self._audit.log_tool_call(tool_name, safe_args, risk_level=risk_level)
+
+        if not owner_lock.allowed(tool_name):
+            msg = f"ERROR: Action '{tool_name}' requires owner lock key."
+            self._audit.log_permission_denied(tool_name, msg)
+            return msg
+
+        rate_ok, retry_after = self._rate_limiter.check_and_record(tool_name)
+        if not rate_ok:
+            return f"ERROR: Rate limit exceeded for '{tool_name}'. Retry after {retry_after:.1f}s."
+
+        perm_check = self._permissions.check(tool_name, risk_level=risk_level, args=args)
+        if not perm_check.permitted:
+            self._audit.log_permission_denied(tool_name, perm_check.reason)
+            return f"ERROR: Permission denied: {perm_check.reason}"
+
+        taint_ok, taint_reason = self._taint.check_sink(tool_name, json.dumps(args, default=str))
+        if not taint_ok:
+            self._audit.log_permission_denied(tool_name, taint_reason)
+            return f"ERROR: {taint_reason}"
+
+        if perm_check.requires_approval or risk_level == "high":
+            self._audit.log_approval_requested(tool_name, risk_level)
+            if not self._request_approval(tool_name, args):
+                self._audit.log_approval_denied(tool_name)
+                return f"Action '{tool_name}' requires approval and was not approved."
+            self._audit.log_approval_granted(tool_name)
+
+        t_tool = time.perf_counter()
+        result = fn(args)
+        latency_ms = (time.perf_counter() - t_tool) * 1000
+        self._audit.log_tool_success(tool_name, latency_ms, len(result))
+        self._permissions.record_call(tool_name)
+        self._taint.record_output(tool_name, result)
+        return result
+
     def _execute_single_tool(self, tool_name: str, args: dict[str, Any]) -> str:
-        """Validate, authorize, and run one tool call."""
+        """Validate, authorize, taint-check, run, and fence one tool call."""
         skill = self._registry.get(tool_name)
         risk_level = skill.manifest.risk_level if skill else "medium"
+        safe_args = SecretMasker.mask_dict(args)
 
-        logger.info("Tool requested: %s args=%s", tool_name, args)
-        log_tool_event(logger, "call", tool_name, arguments=args)
-        self._audit.log_tool_call(tool_name, args, risk_level=risk_level)
+        logger.info("Tool requested: %s args=%s", tool_name, safe_args)
+        log_tool_event(logger, "call", tool_name, arguments=safe_args)
+        self._audit.log_tool_call(tool_name, safe_args, risk_level=risk_level)
 
-        # 1. Validate schema
+        # 0. Owner lock check
+        if not owner_lock.allowed(tool_name):
+            msg = f"ERROR: Tool '{tool_name}' is owner-locked and requires X-Ragnarok-Owner authorization."
+            self._audit.log_permission_denied(tool_name, msg)
+            return msg
+
+        # 1. Schema validation
         valid, err_msg = self._registry.validate_call(tool_name, args)
         if not valid:
             log_tool_event(logger, "schema_fail", tool_name, error=err_msg)
@@ -395,7 +469,7 @@ class AgentLoop:
             advice = ErrorDiagnoser.diagnose(tool_name, args, err_msg)
             return f"ERROR: {err_msg}\n{advice.format_prompt()}"
 
-        # 2. Phase 5: Rate Limiting
+        # 2. Rate Limiting
         rate_ok, retry_after = self._rate_limiter.check_and_record(tool_name)
         if not rate_ok:
             rule = self._rate_limiter._rules.get(tool_name)
@@ -407,13 +481,19 @@ class AgentLoop:
                 f"Please retry after {retry_after:.1f} seconds."
             )
 
-        # 3. Phase 5: Permission & Policy Check
+        # 3. Permission & Policy Check
         perm_check = self._permissions.check(tool_name, risk_level=risk_level, args=args)
         if not perm_check.permitted:
             self._audit.log_permission_denied(tool_name, perm_check.reason)
             return f"ERROR: Permission denied: {perm_check.reason}"
 
-        # 4. Phase 4: Doom-loop check before execution
+        # 4. Taint / Information Flow Control check
+        taint_ok, taint_reason = self._taint.check_sink(tool_name, json.dumps(args, default=str))
+        if not taint_ok:
+            self._audit.log_permission_denied(tool_name, taint_reason)
+            return f"ERROR: {taint_reason}"
+
+        # 5. LoopGuard / Doom-loop check
         is_loop, loop_warning = self._doom_detector.check_loop(tool_name, args)
         if is_loop:
             log_tool_event(logger, "doom_loop", tool_name, error=loop_warning)
@@ -422,7 +502,7 @@ class AgentLoop:
                 self._active_plan.fail_current_step(error=f"Doom loop: {tool_name}")
             return loop_warning
 
-        # 5. Risk & Approval check
+        # 6. Risk & Approval check
         if perm_check.requires_approval or risk_level == "high":
             self._audit.log_approval_requested(tool_name, risk_level)
             approved = self._request_approval(tool_name, args)
@@ -433,47 +513,49 @@ class AgentLoop:
                 return msg
             self._audit.log_approval_granted(tool_name)
 
-        # 6. Execute tool
+        # 7. Execute tool
         t_tool = time.perf_counter()
         try:
             tool_result = skill.run(args)
             latency_ms = (time.perf_counter() - t_tool) * 1000
-            log_tool_event(
-                logger, "result", tool_name,
-                result=tool_result, latency_ms=latency_ms
-            )
+            log_tool_event(logger, "result", tool_name, result=SecretMasker.mask_text(tool_result), latency_ms=latency_ms)
             self._audit.log_tool_success(tool_name, latency_ms, len(tool_result))
             self._permissions.record_call(tool_name)
             self._doom_detector.record_call(tool_name, args, tool_result)
+            self._taint.record_output(tool_name, tool_result)
+
+            # Central untrusted boundary fencing for external/file tools (skip double-wrap)
+            if tool_name in _EXTERNAL_UNTRUSTED_TOOLS and "<UNTRUSTED_CONTENT" not in tool_result:
+                tool_result = PromptInjectionDefender.wrap_untrusted(tool_result, source=tool_name)
+
             if self._active_plan:
                 self._active_plan.advance_step(result=tool_result[:120])
             return tool_result
         except Exception as exc:
             latency_ms = (time.perf_counter() - t_tool) * 1000
             tool_result = f"ERROR: Tool '{tool_name}' raised an exception: {exc}"
-            log_tool_event(
-                logger, "error", tool_name, error=str(exc), latency_ms=latency_ms
-            )
+            log_tool_event(logger, "error", tool_name, error=str(exc), latency_ms=latency_ms)
             self._audit.log_tool_error(tool_name, str(exc), latency_ms)
             logger.exception("Tool %s failed", tool_name)
             advice = ErrorDiagnoser.diagnose(tool_name, args, str(exc))
             tool_result = f"{tool_result}\n{advice.format_prompt()}"
             self._doom_detector.record_call(tool_name, args, tool_result)
             if self._active_plan:
+                active = self._active_plan.active_step()
                 self._active_plan = self._planner.replan_on_failure(
                     self._active_plan,
-                    self._active_plan.active_step().step_id if self._active_plan.active_step() else -1,
+                    active.step_id if active else -1,
                     str(exc),
                 )
             return tool_result
 
     def reset(self) -> None:
-        """Clear conversation history, plan, and reset safety session states."""
         self._history.clear()
         self._active_plan = None
         self._doom_detector.reset()
         self._permissions.reset()
         self._rate_limiter.reset()
+        self._taint = TaintSet()
         self._audit.log_session_reset()
 
     def history_snapshot(self) -> list[dict]:
@@ -499,23 +581,29 @@ class AgentLoop:
     def audit_logger(self) -> AuditLogger:
         return self._audit
 
+    @property
+    def taint(self) -> TaintSet:
+        return self._taint
+
     # ── Internals ──────────────────────────────────────────────────────────────
 
     def _build_system_prompt(self, user_input: str) -> str:
-        memories = ""
+        builder = SystemPromptBuilder()
+        if self.workspace_path:
+            builder.add_section("workspace", f"Active project workspace: {self.workspace_path}", frozen=True)
+
         if self._memory_fn:
             try:
                 memories = self._memory_fn(user_input)
                 if memories:
-                    memories = f"Relevant memories:\n{memories}\n\n"
+                    builder.add_section("memories", f"Relevant memories:\n{memories}", frozen=False, max_chars=2500)
             except Exception as exc:
                 logger.warning("Memory recall failed: %s", exc)
 
-        plan_context = ""
         if self._active_plan and self._active_plan.steps:
-            plan_context = f"\n{self._active_plan.format_prompt_context()}\n"
+            builder.add_section("plan", self._active_plan.format_prompt_context(), frozen=False, max_chars=1500)
 
-        return _SYSTEM_TEMPLATE.format(memories=memories, plan_context=plan_context)
+        return builder.build(include_time=True)
 
     def _request_approval(self, tool_name: str, args: dict) -> bool:
         if self._approval_cb is None:
@@ -524,7 +612,7 @@ class AgentLoop:
             )
             return False
         try:
-            return self._approval_cb(tool_name, args)
+            return bool(self._approval_cb(tool_name, args))
         except Exception as exc:
             logger.error("Approval callback failed: %s", exc)
             return False

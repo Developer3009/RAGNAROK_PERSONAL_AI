@@ -97,15 +97,12 @@ def _describe_image(
     vision_model: str,
 ) -> str:
     """
-    Analyze image via Ragnarok's unified screen analyzer (NVIDIA NIM + local moondream fallback).
+    Analyze image via Ragnarok's unified screen analyzer (NVIDIA NIM + local Ollama fallback).
     """
     from ragnarok.vision.screen_analyzer import analyze_screen_frame
 
     prompt = question or "Describe what you see on this screen in detail."
-    model = (vision_model or "").strip() or "moondream"
-    # Avoid 404 when caller passes default 'llava' while local moondream is installed
-    if model == "llava":
-        model = "moondream"
+    model = (vision_model or "").strip() or "llava"
     res = analyze_screen_frame(image_bytes=image_bytes, question=prompt, vision_model=model)
     return str(res.get("answer") or "No vision description returned.")
 

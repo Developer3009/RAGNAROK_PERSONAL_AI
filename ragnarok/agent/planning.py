@@ -204,12 +204,16 @@ class Planner:
         self.use_llm = use_llm
 
     def should_plan(self, user_input: str) -> bool:
-        """Determine whether user request warrants explicit planning."""
+        """Determine whether user request warrants explicit planning (avoids extra LLM calls on long Q&A)."""
         text = user_input.strip().lower()
-        if len(text.split()) > 15:
-            return True
         for pattern in self._COMPLEX_PATTERNS:
             if re.search(pattern, text, re.IGNORECASE):
+                return True
+        words = text.split()
+        # Only plan purely by length if it looks like a multi-action imperative request, not a plain question
+        if len(words) > 22 and not text.endswith("?"):
+            action_hits = len(re.findall(r"\b(search|find|read|write|save|create|build|analyze|compare|summarize|check|email|fetch)\b", text))
+            if action_hits >= 2:
                 return True
         return False
 
@@ -255,7 +259,7 @@ class Planner:
 
         failed_step.mark_failed(error_message)
 
-        # Generate recovery step
+        # Insert recovery step right after the failed step so active_step() selects it BEFORE later pending steps
         recovery_desc = f"Diagnose/resolve failure in step {failed_step_id}: {error_message[:80]}"
         new_step_id = len(plan.steps) + 1
         recovery_step = PlanStep(
@@ -264,10 +268,11 @@ class Planner:
             status="in_progress",
             notes=f"Auto-inserted recovery for step {failed_step_id}",
         )
-        plan.steps.append(recovery_step)
+        insert_idx = next((i + 1 for i, s in enumerate(plan.steps) if s.step_id == failed_step_id), len(plan.steps))
+        plan.steps.insert(insert_idx, recovery_step)
         plan.status = "in_progress"
         plan.updated_at = time.time()
-        logger.info("Replanned: added recovery step %d for failed step %d", new_step_id, failed_step_id)
+        logger.info("Replanned: inserted recovery step %d after failed step %d", new_step_id, failed_step_id)
         return plan
 
     def _decompose_with_llm(self, goal: str, available_tools: list[str] | None) -> list[dict[str, Any]]:
@@ -283,7 +288,7 @@ class Planner:
 
         resp = llm.chat(
             messages=[{"role": "user", "content": prompt}],
-            model=settings.model_small,
+            model=llm.active_model("small"),
             temperature=0.0,
         )
         content = resp.content.strip()

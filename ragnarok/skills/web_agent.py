@@ -57,23 +57,34 @@ BLOCKED_DOMAINS: set[str] = set()   # extend via config if desired
 
 
 def _is_safe_url(url: str) -> bool:
-    """Block non-HTTP schemes and optional domain block-list."""
-    url = url.strip()
+    """Block non-HTTP schemes, domain block-list, and SSRF targets (loopback/private/metadata)."""
+    from ragnarok.safety.ssrf import SSRFBlockedError, check_ssrf
+
+    url = (url or "").strip()
     if not (url.startswith("http://") or url.startswith("https://")):
         return False
     for blocked in BLOCKED_DOMAINS:
         if blocked.lower() in url.lower():
             return False
-    return True
+    try:
+        check_ssrf(url)
+        return True
+    except SSRFBlockedError as exc:
+        logger.warning("web_agent blocked SSRF URL '%s': %s", url, exc)
+        return False
 
 
-# ── Accessibility tree helper ─────────────────────────────────────────────────
+_SENSITIVE_FIELD_RE = re.compile(
+    r"\b(password|passwd|passcode|pin|cvv|cvc|otp|card[- _]?number|credit[- _]?card|ssn|routing[- _]?number)\b",
+    re.IGNORECASE,
+)
 
-async def _extract_som_elements(page: Any, max_elements: int = 65) -> str:
+
+async def _extract_som_elements(page: Any, max_elements: int = 150) -> str:
     """
     Set-of-Mark (SoM) interactive DOM indexer.
-    Assigns deterministic data-ragnarok-id='e1'..'eN' attributes on visible
-    interactive elements so click/type can target exact element IDs.
+    Filters out hidden/opacity:0/disabled/off-screen elements and excludes password
+    inputs so credentials are never surfaced to models.
     """
     js = """(maxItems) => {
         const selectors = [
@@ -89,11 +100,16 @@ async def _extract_som_elements(page: Any, max_elements: int = 65) -> str:
             if (idx > maxItems) break;
             if (seen.has(el)) continue;
             seen.add(el);
+            const tag = el.tagName.toLowerCase();
+            if (tag === 'input' && (el.getAttribute('type') || '').toLowerCase() === 'password') continue;
+            if (el.disabled || el.getAttribute('aria-disabled') === 'true') continue;
+            const style = window.getComputedStyle(el);
+            if (style.display === 'none' || style.visibility === 'hidden' || parseFloat(style.opacity || '1') <= 0.01) continue;
             const rect = el.getBoundingClientRect();
             if (rect.width <= 0 || rect.height <= 0) continue;
+            if (rect.bottom < 0 || rect.top > window.innerHeight * 2) continue;
             const id = 'e' + idx++;
             el.setAttribute('data-ragnarok-id', id);
-            const tag = el.tagName.toLowerCase();
             const label = (
                 el.getAttribute('aria-label')
                 || el.innerText
@@ -208,16 +224,17 @@ class BrowserSession:
                 logger.debug("CDP attach skipped (%s): %s", self.cdp_url, exc)
 
         # 2. Persistent visible profile (keeps YouTube/Google logins & cookies across turns)
+        use_sandbox = os.environ.get("RAGNAROK_CHROMIUM_NO_SANDBOX") != "1"
         if self.user_data_dir:
             profile_path = Path(self.user_data_dir).expanduser()
             profile_path.mkdir(parents=True, exist_ok=True)
             launch_kwargs: dict[str, Any] = {
                 "user_data_dir": str(profile_path),
                 "headless": self.headless,
-                "args": ["--start-maximized"],
+                "chromium_sandbox": use_sandbox,
+                "args": ["--start-maximized", "--hide-crash-restore-bubble"],
                 "viewport": None,
             }
-            # Prefer system Google Chrome if Playwright's bundled Chromium isn't installed
             if Path("/opt/google/chrome/chrome").exists():
                 launch_kwargs["executable_path"] = "/opt/google/chrome/chrome"
             self._context = await self._playwright.chromium.launch_persistent_context(**launch_kwargs)
@@ -227,8 +244,12 @@ class BrowserSession:
             logger.info("BrowserSession started persistent profile (headless=%s)", self.headless)
             return
 
-        # 3. Standard ephemeral Chromium launch
-        self._browser = await self._playwright.chromium.launch(headless=self.headless)
+        # 3. Standard ephemeral Chromium launch with sandbox enabled by default
+        self._browser = await self._playwright.chromium.launch(
+            headless=self.headless,
+            chromium_sandbox=use_sandbox,
+            args=["--hide-crash-restore-bubble"],
+        )
         self.page = await self._browser.new_page()
         self.page.set_default_timeout(self.timeout_ms)
         logger.debug("BrowserSession started (headless=%s)", self.headless)
@@ -267,29 +288,38 @@ class BrowserSession:
                     pass
                 await self.page.click(som_sel, timeout=5000)
                 return f"Clicked Set-of-Mark element '{clean}'"
-            # Try aria-label / button role / text / CSS selector
-            for attempt in (
-                lambda: self.page.get_by_text(selector_or_text, exact=False).first.click(timeout=4000),
-                lambda: self.page.get_by_role("button", name=selector_or_text).first.click(timeout=4000),
-                lambda: self.page.get_by_role("link", name=selector_or_text).first.click(timeout=4000),
-                lambda: self.page.locator(f'[aria-label*="{selector_or_text}" i]').first.click(timeout=4000),
-                lambda: self.page.click(selector_or_text, timeout=5000),
-            ):
-                try:
-                    await attempt()
-                    return f"Clicked '{selector_or_text}'"
-                except Exception:
-                    continue
+            escaped_aria = json.dumps(selector_or_text)
+            # Strategy ladder across main frame and child iframes
+            scopes = [self.page] + list(getattr(self.page, "frames", []) or [])
+            for scope in scopes:
+                for attempt in (
+                    lambda s=scope: s.get_by_role("button", name=selector_or_text).first.click(timeout=3000),
+                    lambda s=scope: s.get_by_role("link", name=selector_or_text).first.click(timeout=3000),
+                    lambda s=scope: s.get_by_text(selector_or_text, exact=False).first.click(timeout=3000),
+                    lambda s=scope: s.locator(f"[aria-label*={escaped_aria} i]").first.click(timeout=3000),
+                    lambda s=scope: s.click(selector_or_text, timeout=3000),
+                ):
+                    try:
+                        await attempt()
+                        return f"Clicked '{selector_or_text}'"
+                    except Exception:
+                        continue
             return f"Click failed: element '{selector_or_text}' not found or not clickable"
         except Exception as exc:
             return f"Click failed: {exc}"
 
     async def type_text(self, selector_or_text: str, text: str, press_enter: bool = True) -> str:
+        # Refuse typing into password / PIN / OTP / card fields (OWASP LLM06)
+        if _SENSITIVE_FIELD_RE.search(selector_or_text or ""):
+            return f"BLOCKED: Refusing to type into sensitive credential/payment field '{selector_or_text}'."
         try:
             clean = selector_or_text.strip().strip("[]")
             filled = False
             if clean.startswith("e") and clean[1:].isdigit():
                 som_sel = f'[data-ragnarok-id="{clean}"]'
+                inp_type = await self.page.locator(som_sel).first.get_attribute("type") or ""
+                if inp_type.lower() == "password":
+                    return f"BLOCKED: Refusing to type into password input '{clean}'."
                 await self.page.fill(som_sel, text, timeout=5000)
                 filled = True
             else:
@@ -558,7 +588,12 @@ class WebAgentLoop:
                 res = await session.search_in_page(q)
                 if not res.startswith("Could not find"):
                     return res
-        m_click = re.match(r"^(?:please\s+)?(?:click(?:\s+on)?|tap|press)\s+(.+?)\s*$", raw, re.IGNORECASE)
+        m_press = re.match(r"^(?:please\s+)?press\s+(enter|return|escape|esc|tab|space|backspace|arrowup|arrowdown|arrowleft|arrowright)$", raw, re.IGNORECASE)
+        if m_press:
+            key_map = {"return": "Enter", "esc": "Escape", "space": "Space"}
+            k = m_press.group(1)
+            return await session.press_key(key_map.get(k.lower(), k.capitalize()))
+        m_click = re.match(r"^(?:please\s+)?(?:click(?:\s+on)?|tap)\s+(.+?)\s*$", raw, re.IGNORECASE)
         if m_click:
             tgt = m_click.group(1).strip(" '\"?.")
             if tgt:
@@ -589,7 +624,9 @@ class WebAgentLoop:
             gate = _detect_human_gate(tree, url)
             if gate:
                 return gate
-            combined_obs = f"{tree}\n\nInteractive Elements (Set-of-Mark):\n{som}" if som else tree
+            from ragnarok.safety.prompt_injection import PromptInjectionDefender
+            raw_obs = f"{tree}\n\nInteractive Elements (Set-of-Mark):\n{som}" if som else tree
+            combined_obs = PromptInjectionDefender.wrap_untrusted(raw_obs, source=url)
             history = "\n".join(history_lines)
 
             decision = self._decide(task, url, combined_obs, history)
@@ -659,6 +696,7 @@ class WebAgentLoop:
 
     def run_sync(self, task: str, start_url: str, max_steps: int = 10) -> str:
         """Synchronous wrapper — runs the async loop in a new event loop."""
+        loop = None
         try:
             loop = asyncio.new_event_loop()
             return loop.run_until_complete(
@@ -668,7 +706,8 @@ class WebAgentLoop:
             logger.exception("WebAgentLoop.run_sync failed: %s", exc)
             return f"ERROR: {exc}"
         finally:
-            loop.close()
+            if loop is not None:
+                loop.close()
 
 
 # ── Singleton ─────────────────────────────────────────────────────────────────

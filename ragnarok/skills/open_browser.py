@@ -410,25 +410,69 @@ def run(args: dict[str, Any]) -> str:
     target = (args.get("target") or "web").strip().lower()
     app_name = (args.get("app_name") or "").strip().lower()
 
-    # ── 1. Desktop Application Launch ──────────────────────────────────────────
+    # ── 1. Desktop Application Launch (shell=False, cross-platform allowlist) ──
     if target == "desktop" or app_name:
-        name = app_name or args.get("search_query", "").strip().lower()
-        executables: dict[str, str] = {
-            "calculator": "calc.exe",
-            "calc": "calc.exe",
-            "notepad": "notepad.exe",
-            "explorer": "explorer.exe",
-            "file explorer": "explorer.exe",
-            "task manager": "taskmgr.exe",
-            "taskmgr": "taskmgr.exe",
-            "terminal": "wt.exe",
-            "powershell": "powershell.exe",
-            "cmd": "cmd.exe",
-            "command prompt": "cmd.exe",
-        }
-        cmd = executables.get(name, f"{name}.exe")
+        import os
+        import shutil
+        import sys
+
+        name = (app_name or args.get("search_query", "")).strip().lower()
+        # Reject shell metacharacters / path tricks
+        if not name or not re.fullmatch(r"[a-z0-9 _.-]{1,64}", name):
+            return f"Error: Invalid application name '{name}'."
+
+        if sys.platform == "win32":
+            executables = {
+                "calculator": ["calc.exe"],
+                "calc": ["calc.exe"],
+                "notepad": ["notepad.exe"],
+                "explorer": ["explorer.exe"],
+                "file explorer": ["explorer.exe"],
+                "task manager": ["taskmgr.exe"],
+                "taskmgr": ["taskmgr.exe"],
+                "terminal": ["wt.exe"],
+                "powershell": ["powershell.exe"],
+                "cmd": ["cmd.exe"],
+                "command prompt": ["cmd.exe"],
+            }
+            argv = executables.get(name)
+        elif sys.platform == "darwin":
+            mac_apps = {
+                "calculator": "Calculator",
+                "calc": "Calculator",
+                "notepad": "TextEdit",
+                "notes": "Notes",
+                "explorer": "Finder",
+                "file explorer": "Finder",
+                "terminal": "Terminal",
+                "safari": "Safari",
+                "chrome": "Google Chrome",
+            }
+            app_label = mac_apps.get(name, name.title())
+            argv = ["open", "-a", app_label]
+        else:
+            linux_bins = {
+                "calculator": ("gnome-calculator", "kcalc", "galculator", "xcalc"),
+                "calc": ("gnome-calculator", "kcalc", "galculator", "xcalc"),
+                "notepad": ("gedit", "gnome-text-editor", "kate", "mousepad"),
+                "explorer": ("nautilus", "dolphin", "thunar", "xdg-open"),
+                "file explorer": ("nautilus", "dolphin", "thunar", "xdg-open"),
+                "terminal": ("gnome-terminal", "konsole", "xfce4-terminal", "kitty", "alacritty", "xterm"),
+                "chrome": ("google-chrome", "chromium", "chromium-browser"),
+                "firefox": ("firefox",),
+            }
+            candidates = linux_bins.get(name, (name,))
+            found = next((shutil.which(c) for c in candidates if shutil.which(c)), None)
+            argv = [found] if found else None
+
+        if not argv:
+            return f"Error: Application '{name}' is not in the safe launcher allowlist or not installed."
         try:
-            subprocess.Popen(cmd, shell=True)
+            if sys.platform == "win32":
+                exe = shutil.which(argv[0]) or argv[0]
+                subprocess.Popen([exe, *argv[1:]], shell=False)
+            else:
+                subprocess.Popen(argv, shell=False, start_new_session=True)
             return f"Launched {name.title()} application on your desktop."
         except Exception as exc:
             logger.error("Failed to launch desktop application %s: %s", name, exc)
@@ -458,8 +502,11 @@ def run(args: dict[str, Any]) -> str:
     target_label: str = target.title()
 
     if url:
-        if not (url.startswith("http://") or url.startswith("https://")):
+        if not re.match(r"^[a-zA-Z][a-zA-Z0-9+.-]*://", url):
             url = f"https://{url}"
+        parsed = urllib.parse.urlparse(url)
+        if parsed.scheme.lower() not in ("http", "https") or not parsed.hostname:
+            return f"Error: Blocked unsafe or malformed URL '{url}'."
         target_url = url
     elif search_query:
         encoded_query = urllib.parse.quote_plus(search_query)

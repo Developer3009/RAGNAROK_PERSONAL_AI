@@ -1,10 +1,16 @@
 """
 ragnarok/agent/self_correction.py
 ──────────────────────────────────
-Self-correction, error diagnosis, and doom-loop detection for the agent loop.
+Self-correction, typed error diagnosis, and upgraded LoopGuard / DoomLoopDetector.
 
-Prevents the agent from getting stuck repeating identical failing tool calls,
-analyzes runtime errors, and injects actionable corrective guidance into history.
+Upgraded with OpenUltron LoopGuard parity while preserving Ragnarok's typed
+`ErrorDiagnoser` / `CorrectionAdvice`:
+  - Consecutive identical failing calls (classic doom loop)
+  - Non-consecutive identical call SHA-256 cap
+  - Period-2 / Period-3 ping-pong detection (A-B-A-B, A-B-C-A-B-C)
+  - Per-tool poll budget & progress-aware `no_change` detection
+  - `warn_before_block` gentle nudge before hard stop
+  - Fixed `_is_error()` false positives (e.g. "no errors found", "0 errors")
 """
 
 from __future__ import annotations
@@ -12,12 +18,19 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import re
+from collections import Counter
 from dataclasses import dataclass
 from typing import Any
 
 from ragnarok.config import settings
 
 logger = logging.getLogger(__name__)
+
+_BENIGN_ERROR_RE = re.compile(
+    r"\b(?:no|zero|0|without)\s+(?:errors?|failures?|exceptions?|issues?)\b",
+    re.IGNORECASE,
+)
 
 
 @dataclass
@@ -42,54 +55,106 @@ class CorrectionAdvice:
 
 class DoomLoopDetector:
     """
-    Detects when an agent repeatedly executes the exact same failing or ineffective tool call.
+    LoopGuard-upgraded detector catching:
+      1. Consecutive identical failures
+      2. Non-consecutive identical call repetition (default cap: 3)
+      3. Period-2 / Period-3 ping-pong cycles (A-B-A-B, A-B-C-A-B-C)
+      4. Repeated no-change outputs (same tool + args + result hash)
+      5. Per-tool poll budget (default cap: 6)
     """
 
-    def __init__(self, max_consecutive_failures: int = 2) -> None:
+    def __init__(
+        self,
+        max_consecutive_failures: int = 2,
+        max_identical_calls: int = 3,
+        max_tool_calls: int = 6,
+        warn_before_block: bool = False,
+    ) -> None:
         self.max_consecutive_failures = max_consecutive_failures
+        self.max_identical_calls = max_identical_calls
+        self.max_tool_calls = max_tool_calls
+        self.warn_before_block = warn_before_block
         self._history: list[dict[str, Any]] = []
+        self._warned_sigs: set[str] = set()
 
     def record_call(self, tool_name: str, args: dict[str, Any], result: str) -> None:
         args_hash = self._hash_args(args)
+        result_hash = hashlib.sha256((result or "").encode("utf-8", errors="replace")).hexdigest()[:16]
         is_error = self._is_error(result)
         self._history.append({
             "tool": tool_name,
             "args_hash": args_hash,
+            "sig": f"{tool_name}:{args_hash[:16]}",
+            "result_hash": result_hash,
             "args": args,
             "is_error": is_error,
-            "result_summary": result[:120],
+            "result_summary": (result or "")[:120],
         })
 
     def check_loop(self, tool_name: str, args: dict[str, Any]) -> tuple[bool, str]:
-        """
-        Check if the proposed tool call repeats a recent consecutive failure.
-        Returns (is_loop, warning_message).
-        """
-        if len(self._history) < self.max_consecutive_failures:
+        if not self._history:
             return False, ""
 
         args_hash = self._hash_args(args)
-        consecutive_matches = 0
+        sig = f"{tool_name}:{args_hash[:16]}"
 
+        # 1. Consecutive identical failures
+        consecutive_failures = 0
         for entry in reversed(self._history):
             if entry["tool"] == tool_name and entry["args_hash"] == args_hash and entry["is_error"]:
-                consecutive_matches += 1
+                consecutive_failures += 1
             else:
                 break
-
-        if consecutive_matches >= self.max_consecutive_failures:
-            warning = (
+        if consecutive_failures >= self.max_consecutive_failures:
+            return True, (
                 f"DOOM LOOP DETECTED: You have already attempted '{tool_name}' with these exact arguments "
-                f"{consecutive_matches} times and received errors. You are prohibited from calling '{tool_name}' "
-                f"with these arguments again. You MUST choose an alternative approach or report the blocker to the user."
+                f"{consecutive_failures} times and received errors. You MUST choose an alternative approach "
+                f"or report the blocker to the user."
             )
-            logger.warning("Doom loop flagged for tool=%s args=%s", tool_name, args)
-            return True, warning
+
+        # 2. Non-consecutive identical call cap + no-change detection
+        same_sig_entries = [e for e in self._history if e["sig"] == sig]
+        if len(same_sig_entries) >= self.max_identical_calls:
+            if self.warn_before_block and sig not in self._warned_sigs:
+                self._warned_sigs.add(sig)
+                return False, (
+                    f"LOOP WARNING: '{tool_name}' was already called {len(same_sig_entries)} times with identical arguments."
+                )
+            return True, (
+                f"LOOP GUARD BLOCKED: '{tool_name}' with identical arguments already ran {len(same_sig_entries)} times "
+                f"this turn. Stop repeating it and synthesize your answer or try a different tool."
+            )
+        if len(same_sig_entries) >= 2 and len({e["result_hash"] for e in same_sig_entries[-2:]}) == 1:
+            return True, (
+                f"STALL DETECTED: '{tool_name}' returned the exact same output twice with no progress. "
+                f"Do not call it again with the same arguments."
+            )
+
+        # 3. Period-2 / Period-3 ping-pong cycle check
+        recent_sigs = [e["sig"] for e in self._history] + [sig]
+        for period in (2, 3):
+            if len(recent_sigs) >= period * 2:
+                a = recent_sigs[-period:]
+                b = recent_sigs[-period * 2:-period]
+                if a == b and len(set(a)) > 1:
+                    return True, (
+                        f"PING-PONG LOOP DETECTED: Period-{period} alternating cycle of tool calls detected. "
+                        f"Break the cycle and choose a new strategy or answer the user."
+                    )
+
+        # 4. Per-tool poll budget
+        counts = Counter(e["tool"] for e in self._history)
+        if counts[tool_name] >= self.max_tool_calls:
+            return True, (
+                f"POLL BUDGET EXCEEDED: Tool '{tool_name}' has already been called {counts[tool_name]} times "
+                f"in this turn (limit {self.max_tool_calls}). Summarize findings for the user."
+            )
 
         return False, ""
 
     def reset(self) -> None:
         self._history.clear()
+        self._warned_sigs.clear()
 
     @staticmethod
     def _hash_args(args: dict[str, Any]) -> str:
@@ -101,14 +166,20 @@ class DoomLoopDetector:
 
     @staticmethod
     def _is_error(result: str) -> bool:
-        lowered = result.strip().lower()
+        text = (result or "").strip()
+        if not text:
+            return False
+        if _BENIGN_ERROR_RE.search(text):
+            return text.lower().startswith(("error:", "error ", "failed:", "traceback"))
+        lowered = text.lower()
         return (
-            lowered.startswith("error")
-            or "traceback" in lowered
-            or "exception" in lowered
-            or "failed" in lowered
-            or "not found" in lowered
+            lowered.startswith(("error:", "error ", "failed:", "exception:"))
+            or "traceback (most recent call last)" in lowered
+            or re.search(r"\b(permission denied|not found|timed out|connection refused)\b", lowered) is not None
         )
+
+
+LoopGuard = DoomLoopDetector
 
 
 class ErrorDiagnoser:
@@ -121,7 +192,6 @@ class ErrorDiagnoser:
     def diagnose(cls, tool_name: str, args: dict[str, Any], error_str: str) -> CorrectionAdvice:
         err = error_str.lower()
 
-        # 1. File not found
         if "not found" in err or "no such file" in err:
             path = args.get("path") or args.get("filepath") or args.get("filename", "")
             return CorrectionAdvice(
@@ -133,20 +203,18 @@ class ErrorDiagnoser:
                 ),
             )
 
-        # 2. Allowlist / Security violation
-        if "allowlist" in err or "permission" in err or "not allowed" in err or "traversal" in err:
+        if "allowlist" in err or "permission" in err or "not allowed" in err or "traversal" in err or "ssrf" in err:
             allowed = ", ".join(str(p) for p in settings.allowed_folders)
             return CorrectionAdvice(
                 error_type="PERMISSION_DENIED",
-                message="File access outside configured allowed directories was blocked.",
+                message="Operation blocked by Ragnarok security policy.",
                 suggested_alternative=(
-                    f"Ragnarok restricts file operations to configured allowed folders: [{allowed}]. "
-                    f"Ensure target paths reside inside these folders (e.g., 'data/knowledge/')."
+                    f"Ragnarok restricts file operations to allowed folders: [{allowed}] and blocks private/internal URLs. "
+                    f"Adjust the target path/URL or ask the user."
                 ),
                 prevent_retry=True,
             )
 
-        # 3. Schema validation / Missing arguments
         if "missing required" in err or "validation error" in err or "schema" in err:
             return CorrectionAdvice(
                 error_type="SCHEMA_VALIDATION_ERROR",
@@ -157,7 +225,6 @@ class ErrorDiagnoser:
                 ),
             )
 
-        # 4. Network / HTTP fetch errors
         if "http" in err or "connection" in err or "timeout" in err:
             url = args.get("url", "")
             return CorrectionAdvice(
@@ -169,7 +236,6 @@ class ErrorDiagnoser:
                 ),
             )
 
-        # Generic / Unknown tool error
         return CorrectionAdvice(
             error_type="TOOL_EXECUTION_ERROR",
             message=f"Tool '{tool_name}' failed: {error_str[:120]}",

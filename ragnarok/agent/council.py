@@ -92,32 +92,38 @@ class TaskDAG:
 
     # --- traversal -----------------------------------------------------------
 
-    def topological_order(self) -> list[str]:
-        """Kahn's algorithm — returns node ids in dependency-safe execution order."""
+    def topological_stages(self) -> list[list[str]]:
+        """Kahn's algorithm returning parallel execution stages; raises ValueError on cycles."""
         in_degree: dict[str, int] = {nid: 0 for nid in self.nodes}
-        for node in self.nodes.values():
-            for dep in node.dependencies:
-                if dep in in_degree:
-                    in_degree[node.id] = in_degree[node.id] + 1
-
-        # Recompute properly
-        in_degree = {nid: 0 for nid in self.nodes}
+        children: dict[str, list[str]] = {nid: [] for nid in self.nodes}
         for node in self.nodes.values():
             for dep in node.dependencies:
                 if dep in self.nodes:
                     in_degree[node.id] += 1
+                    children[dep].append(node.id)
 
-        queue = [nid for nid, deg in in_degree.items() if deg == 0]
-        order: list[str] = []
+        queue = sorted(nid for nid, deg in in_degree.items() if deg == 0)
+        stages: list[list[str]] = []
+        visited = 0
         while queue:
-            nid = queue.pop(0)
-            order.append(nid)
-            for child in self.nodes.values():
-                if nid in child.dependencies:
-                    in_degree[child.id] -= 1
-                    if in_degree[child.id] == 0:
-                        queue.append(child.id)
-        return order
+            stages.append(list(queue))
+            visited += len(queue)
+            next_ready: list[str] = []
+            for nid in queue:
+                for cid in children[nid]:
+                    in_degree[cid] -= 1
+                    if in_degree[cid] == 0:
+                        next_ready.append(cid)
+            queue = sorted(next_ready)
+
+        if visited != len(self.nodes):
+            remaining = sorted(nid for nid, deg in in_degree.items() if deg > 0)
+            raise ValueError(f"TaskDAG contains a cycle involving: {remaining}")
+        return stages
+
+    def topological_order(self) -> list[str]:
+        """Kahn's algorithm — returns node ids in dependency-safe execution order."""
+        return [nid for stage in self.topological_stages() for nid in stage]
 
 
 # ── Critique Report ───────────────────────────────────────────────────────────
@@ -148,8 +154,8 @@ class AgentCouncil:
     """
 
     def __init__(self, model: str | None = None, max_dag_depth: int = 5) -> None:
-        from ragnarok.config import settings  # late import avoids circular deps
-        self.model = model or settings.model_main
+        from ragnarok import llm  # late import avoids circular deps
+        self.model = model or llm.active_model("main")
         self.max_dag_depth = max_dag_depth
 
     # ── private LLM helper ────────────────────────────────────────────────────
@@ -274,35 +280,51 @@ class AgentCouncil:
 
     # ── WORKER: execute each node ─────────────────────────────────────────────
 
-    def execute(self, dag: TaskDAG) -> list[tuple[str, str]]:
+    def execute(
+        self,
+        dag: TaskDAG,
+        critique: CritiqueReport | None = None,
+    ) -> list[tuple[str, str]]:
         """
-        Execute nodes in topological order using WORKER agent.
-        Returns list of (node_id, result) pairs.
+        Execute DAG nodes in parallel stages using WORKER agents, feeding any
+        CRITIC objections/recommendations into worker guidance.
         """
+        from concurrent.futures import ThreadPoolExecutor
+
         system = textwrap.dedent("""\
             You are a WORKER agent. Your job: carry out the specific sub-task described.
             Respond concisely — give the result or a clear action description.
             Max 150 words per response.""")
+        if critique and (critique.objections or critique.recommendations):
+            notes = "; ".join((critique.objections + critique.recommendations)[:6])
+            system += f"\n\nCRITIC SAFEGUARDS (risk={critique.risk_score}/10): {notes}"
 
-        order = dag.topological_order()
+        stages = dag.topological_stages()
         results: list[tuple[str, str]] = []
         context_so_far = ""
 
-        for nid in order:
-            node = dag.nodes.get(nid)
-            if not node:
-                continue
-            node.status = "running"
-            prompt = f"Sub-task: {node.description}"
-            if context_so_far:
-                prompt += f"\n\nContext from previous steps:\n{context_so_far[-800:]}"
+        for stage in stages:
+            def _run_one(nid: str) -> tuple[str, str]:
+                node = dag.nodes[nid]
+                node.status = "running"
+                prompt = f"Sub-task: {node.description}"
+                if context_so_far:
+                    prompt += f"\n\nContext from previous steps:\n{context_so_far[-1500:]}"
+                res = self._chat(system, prompt)
+                node.result = res
+                node.status = "done"
+                logger.debug("Council WORKER completed node %s", nid)
+                return (nid, res)
 
-            result = self._chat(system, prompt)
-            node.result = result
-            node.status = "done"
-            context_so_far += f"\n[{nid}] {result}"
-            results.append((nid, result))
-            logger.debug("Council WORKER completed node %s", nid)
+            if len(stage) == 1:
+                stage_results = [_run_one(stage[0])]
+            else:
+                with ThreadPoolExecutor(max_workers=min(4, len(stage))) as pool:
+                    stage_results = list(pool.map(_run_one, stage))
+
+            for nid, res in stage_results:
+                context_so_far += f"\n[{nid}] {res}"
+                results.append((nid, res))
 
         return results
 
@@ -330,7 +352,23 @@ class AgentCouncil:
         t0 = time.time()
         dag = self.decompose(goal)
         critique = self.critique(dag)
-        worker_results = self.execute(dag)
+        if critique.risk_score >= 9:
+            return {
+                "goal": goal,
+                "dag": dag.to_dict(),
+                "critique": {
+                    "objections": critique.objections,
+                    "risk_score": critique.risk_score,
+                    "recommendations": critique.recommendations,
+                },
+                "worker_results": [],
+                "final_answer": (
+                    f"Execution halted by CRITIC governance gate (risk_score={critique.risk_score}/10). "
+                    f"Objections: {'; '.join(critique.objections)}"
+                ),
+                "elapsed_sec": round(time.time() - t0, 2),
+            }
+        worker_results = self.execute(dag, critique=critique)
         final_answer = self.synthesize(goal, worker_results)
 
         return {

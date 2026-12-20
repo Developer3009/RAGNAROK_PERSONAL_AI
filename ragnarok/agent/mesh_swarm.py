@@ -67,21 +67,23 @@ class MeshPeer:
     def is_private_address(self) -> bool:
         return bool(_PRIVATE_IP_RE.match(self.host))
 
-    def ping(self, timeout: float = 2.0) -> float:
-        """Measure round-trip time to this peer. Returns latency in ms or -1 on failure."""
+    def ping(self, timeout: float = 2.0, transport: "MeshTransport | None" = None) -> float:
+        """Measure encrypted round-trip time to this peer (matches 4-byte length-prefixed Fernet server)."""
         if not self.is_private_address():
             logger.warning("Refusing to ping non-private address: %s", self.host)
             return -1.0
         try:
+            tr = transport or MeshTransport.from_passphrase(_default_mesh_secret())
             t0 = time.perf_counter()
-            s = socket.create_connection((self.host, self.port), timeout=timeout)
-            # Send a PING frame
-            s.sendall(b'{"cmd":"ping"}\n')
-            resp = s.recv(256)
-            s.close()
+            with socket.create_connection((self.host, self.port), timeout=timeout) as s:
+                s.settimeout(timeout)
+                tr.send(s, json.dumps({"cmd": "ping"}))
+                raw_resp = tr.recv(s)
             latency = (time.perf_counter() - t0) * 1000
-            if b"pong" in resp:
+            resp = json.loads(raw_resp)
+            if resp.get("cmd") == "pong":
                 self.latency_ms = latency
+                self.available = True
                 return latency
         except Exception:
             self.available = False
@@ -284,7 +286,9 @@ class MeshDiscovery:
 
         elif state_change is ServiceStateChange.Removed:
             with self._lock:
-                self._peers = {k: v for k, v in self._peers.items() if k not in name}
+                # Exact match on service name prefix rather than brittle substring check
+                svc_prefix = name.split(".", 1)[0]
+                self._peers = {k: v for k, v in self._peers.items() if k != svc_prefix}
 
     @staticmethod
     def _get_local_ip() -> str:
@@ -305,6 +309,14 @@ class MeshDiscovery:
 
 # ── Mesh Node (server + client) ───────────────────────────────────────────────
 
+def _default_mesh_secret() -> str:
+    import os
+    env_sec = os.environ.get("RAGNAROK_MESH_SECRET", "").strip()
+    if env_sec:
+        return env_sec
+    return "ragnarok-valhalla-mesh"
+
+
 class ValhallaMeshNode:
     """
     The main Valhalla Mesh Node:
@@ -318,14 +330,17 @@ class ValhallaMeshNode:
         node_id: str | None = None,
         port: int = _MESH_PORT_DEFAULT,
         capabilities: list[str] | None = None,
-        mesh_secret: str = "ragnarok-valhalla-mesh",
+        mesh_secret: str | None = None,
         local_executor: Callable[[str], str] | None = None,
     ) -> None:
         import os
         self._node_id = node_id or f"ragnarok-{os.getpid()}"
         self._port = port
         self._capabilities = capabilities or self._detect_capabilities()
-        self._transport = MeshTransport.from_passphrase(mesh_secret)
+        secret = mesh_secret if mesh_secret is not None else _default_mesh_secret()
+        if secret == "ragnarok-valhalla-mesh":
+            logger.warning("Valhalla Mesh using default shared secret; set RAGNAROK_MESH_SECRET for LAN isolation.")
+        self._transport = MeshTransport.from_passphrase(secret)
         self._local_executor = local_executor
         self._discovery = MeshDiscovery(self._node_id, port, self._capabilities)
         self._server_thread: threading.Thread | None = None
@@ -435,17 +450,18 @@ class ValhallaMeshNode:
 
     @staticmethod
     def _run_local_llm(prompt: str, model: str) -> str:
-        """Run a prompt against the local Ollama instance."""
-        import requests
+        """Run a prompt against the local Ollama instance via httpx."""
+        import httpx
         from ragnarok.config import settings
         payload = {
             "model": model or settings.model_main,
             "messages": [{"role": "user", "content": prompt}],
             "stream": False,
         }
-        resp = requests.post(f"{settings.ollama_url}/api/chat", json=payload, timeout=120)
-        resp.raise_for_status()
-        return resp.json().get("message", {}).get("content", "")
+        with httpx.Client(timeout=120.0) as client:
+            resp = client.post(f"{settings.ollama_url}/api/chat", json=payload)
+            resp.raise_for_status()
+            return resp.json().get("message", {}).get("content", "")
 
     def dispatch_to_peer(
         self, request: MeshTaskRequest, peer: MeshPeer, timeout: float = 120.0

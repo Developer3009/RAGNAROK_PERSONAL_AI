@@ -45,7 +45,7 @@ class DesktopCompanion:
                 if r.status_code == 200:
                     tok = r.json().get("token")
                     if tok:
-                        url = f"{self.base_url}/?token={tok}"
+                        url = f"{self.base_url}/#token={tok}"
         except Exception:
             pass
         webbrowser.open(url)

@@ -180,7 +180,7 @@ def _query_vlm_grounding(
     vision_model: str = "llava",
 ) -> ScreenCoord | None:
     """Use a local Ollama vision model to locate a UI element with a Set-of-Mark coordinate grid."""
-    import requests
+    import httpx
     from ragnarok.config import settings
 
     annotated_png = _annotate_grid_overlay(png_bytes)
@@ -201,15 +201,11 @@ def _query_vlm_grounding(
     }
 
     try:
-        resp = requests.post(
-            f"{settings.ollama_url}/api/chat",
-            json=payload,
-            timeout=60,
-        )
-        resp.raise_for_status()
-        content = resp.json().get("message", {}).get("content", "")
+        with httpx.Client(timeout=60.0) as client:
+            resp = client.post(f"{settings.ollama_url}/api/chat", json=payload)
+            resp.raise_for_status()
+            content = resp.json().get("message", {}).get("content", "")
 
-        # Extract JSON from response
         json_match = re.search(r"\{[^}]+\}", content, re.DOTALL)
         if not json_match:
             logger.warning("VLM grounding: no JSON in response: %s", content[:200])
@@ -242,7 +238,7 @@ def _query_vlm_describe(
     vision_model: str = "llava",
 ) -> str:
     """Ask the vision model to describe what's on screen."""
-    import requests
+    import httpx
     from ragnarok.config import settings
 
     img_b64 = _screenshot_to_base64(png_bytes)
@@ -254,18 +250,83 @@ def _query_vlm_describe(
         "stream": False,
     }
     try:
-        resp = requests.post(
-            f"{settings.ollama_url}/api/chat",
-            json=payload,
-            timeout=90,
-        )
-        resp.raise_for_status()
-        return resp.json().get("message", {}).get("content", "")
+        with httpx.Client(timeout=90.0) as client:
+            resp = client.post(f"{settings.ollama_url}/api/chat", json=payload)
+            resp.raise_for_status()
+            return resp.json().get("message", {}).get("content", "")
     except Exception as exc:
         return f"Vision model query failed: {exc}"
 
 
+# ── OpenUltron Pilot-parity safety helpers (cross-platform) ───────────────────
+
+_PASSWORD_TARGET_RE = re.compile(
+    r"\b(password|passwd|passcode|pin|cvv|cvc|otp|card[- _]?number|credit[- _]?card|ssn)\b",
+    re.IGNORECASE,
+)
+_RISKY_COMBOS = frozenset({
+    "alt+f4", "ctrl+q", "ctrl+w", "ctrl+shift+q", "ctrl+alt+delete",
+    "ctrl+alt+del", "shift+delete", "shift+del", "cmd+q", "cmd+w",
+})
+_KEY_ALIASES = {"control": "ctrl", "command": "cmd", "super": "meta", "return": "enter", "delete": "del"}
+
+
+def is_risky_combo(combo: str) -> bool:
+    """Normalize key order & aliases ('F4+control' -> 'ctrl+f4') and block dangerous combos."""
+    parts = [_KEY_ALIASES.get(p.strip().lower(), p.strip().lower()) for p in (combo or "").split("+") if p.strip()]
+    normalized = "+".join(sorted(parts))
+    return any(normalized == "+".join(sorted(rc.split("+"))) for rc in _RISKY_COMBOS)
+
+
+def is_password_target(target: str) -> bool:
+    return bool(_PASSWORD_TARGET_RE.search(target or ""))
+
+
+def create_som_window_crop(
+    image_bytes: bytes,
+    elements: list[dict[str, Any]],
+    *,
+    bbox: tuple[int, int, int, int] | None = None,
+    max_side: int = 1600,
+    jpeg_quality: int = 85,
+) -> bytes:
+    """
+    True visual Set-of-Mark crop (OpenUltron desktop_control parity):
+    crops optional window bbox, draws red numbered tags at top-left corners
+    (max 150 elements, never obscuring small icons), resizes <=1600px JPEG q=85.
+    """
+    from PIL import Image, ImageDraw
+    img = Image.open(io.BytesIO(image_bytes)).convert("RGB")
+    ox, oy = 0, 0
+    if bbox:
+        l, t, r, b = bbox
+        img = img.crop((max(0, l), max(0, t), min(img.width, r), min(img.height, b)))
+        ox, oy = max(0, l), max(0, t)
+
+    draw = ImageDraw.Draw(img)
+    for idx, el in enumerate(elements[:150], start=1):
+        ex = int(el.get("x", 0)) - ox
+        ey = int(el.get("y", 0)) - oy
+        if 0 <= ex < img.width and 0 <= ey < img.height:
+            label = str(idx)
+            tw = 8 + 7 * len(label)
+            draw.rectangle([ex, ey, ex + tw, ey + 15], fill=(220, 38, 38))
+            draw.text((ex + 3, ey + 2), label, fill=(255, 255, 255))
+
+    if max(img.width, img.height) > max_side:
+        scale = max_side / float(max(img.width, img.height))
+        img = img.resize((int(img.width * scale), int(img.height * scale)))
+
+    buf = io.BytesIO()
+    img.save(buf, format="JPEG", quality=jpeg_quality)
+    return buf.getvalue()
+
+
 # ── Pyautogui action helpers ──────────────────────────────────────────────────
+
+def _clamp_coord(x: int, y: int, w: int, h: int) -> tuple[int, int]:
+    return max(0, min(int(x), max(0, w - 1))), max(0, min(int(y), max(0, h - 1)))
+
 
 def _check_pyautogui() -> None:
     try:
@@ -276,25 +337,39 @@ def _check_pyautogui() -> None:
 
 def _perform_click(x: int, y: int, button: str = "left", double: bool = False) -> str:
     import pyautogui
-    pyautogui.FAILSAFE = True  # Move mouse to corner to abort
+    pyautogui.FAILSAFE = True
     if double:
         pyautogui.doubleClick(x, y, button=button)
         return f"Double-clicked at ({x}, {y})"
-    else:
-        pyautogui.click(x, y, button=button)
-        return f"Clicked ({button}) at ({x}, {y})"
+    pyautogui.click(x, y, button=button)
+    return f"Clicked ({button}) at ({x}, {y})"
 
 
 def _perform_type(x: int, y: int, text: str) -> str:
     import pyautogui
+    pyautogui.FAILSAFE = True
     pyautogui.click(x, y)
     time.sleep(0.2)
-    pyautogui.write(text, interval=0.05)
+    # Use clipboard paste fallback for non-ASCII / Unicode text (pyautogui.write drops non-ASCII)
+    if text.isascii():
+        pyautogui.write(text, interval=0.02)
+    else:
+        try:
+            import pyperclip
+            prev = pyperclip.paste()
+            pyperclip.copy(text)
+            hotkey = "command" if __import__("sys").platform == "darwin" else "ctrl"
+            pyautogui.hotkey(hotkey, "v")
+            time.sleep(0.1)
+            pyperclip.copy(prev)
+        except Exception:
+            pyautogui.write(text.encode("ascii", "ignore").decode("ascii"), interval=0.02)
     return f"Typed '{text[:50]}{'...' if len(text) > 50 else ''}' at ({x}, {y})"
 
 
 def _perform_scroll(x: int, y: int, direction: str, clicks: int) -> str:
     import pyautogui
+    pyautogui.FAILSAFE = True
     amount = clicks if direction == "up" else -clicks
     pyautogui.scroll(amount, x=x, y=y)
     return f"Scrolled {direction} {clicks} clicks at ({x}, {y})"
@@ -350,8 +425,13 @@ def run(args: dict) -> str:
             f"Try a more specific description or ensure the element is visible."
         )
 
+    # Refuse typing into password / PIN / OTP / card fields (OWASP LLM06)
+    if action == "type" and is_password_target(target):
+        return f"BLOCKED: Refusing to type into sensitive credential/payment field '{target}'."
+
     abs_x = int(coord.x * screen_w) if coord.x <= 1.0 else int(coord.x)
     abs_y = int(coord.y * screen_h) if coord.y <= 1.0 else int(coord.y)
+    abs_x, abs_y = _clamp_coord(abs_x, abs_y, screen_w, screen_h)
 
     label_info = f" (VLM located: '{coord.element_label}', confidence: {coord.confidence:.2f})"
     result_parts = [f"Located '{target}' at ({abs_x}, {abs_y}){label_info}"]

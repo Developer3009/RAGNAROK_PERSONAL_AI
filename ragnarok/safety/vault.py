@@ -200,15 +200,31 @@ class HardwareBoundVault:
 
     def _derive_master_key(self) -> bytes:
         """
-        Derive a 32-byte master key from hardware fingerprint.
-        Scrypt KDF with hardware salt ensures machine-bound derivation.
+        Derive a 32-byte master key using hardware fingerprint as salt and
+        real secret entropy (env var `RAGNAROK_VAULT_KEY`, or persistent random
+        0o600 secret file on non-Windows hosts — never public metadata alone).
         """
+        import base64
+        import secrets
+
         hw_fp = HardwareFingerprint.get()
-        salt = hashlib.sha256(f"ragnarok-vault-v1:{hw_fp}".encode()).digest()
-        # Use a fixed passphrase + hardware as the real entropy source
-        passphrase = f"ragnarok:{hw_fp[:16]}"
+        salt = hashlib.sha256(f"ragnarok-vault-v2:{hw_fp}".encode()).digest()
+
+        passphrase = os.environ.get("RAGNAROK_VAULT_KEY", "").strip()
+        if not passphrase:
+            entropy_file = self._vault_dir / ".master_entropy"
+            if entropy_file.exists():
+                passphrase = entropy_file.read_text(encoding="utf-8").strip()
+            else:
+                passphrase = secrets.token_hex(32)
+                entropy_file.write_text(passphrase, encoding="utf-8")
+                try:
+                    os.chmod(entropy_file, 0o600)
+                except OSError:
+                    pass
+
         key_material = hashlib.scrypt(
-            passphrase.encode(),
+            passphrase.encode("utf-8"),
             salt=salt,
             n=16384,
             r=8,
@@ -216,7 +232,6 @@ class HardwareBoundVault:
             maxmem=67108864,
             dklen=32,
         )
-        import base64
         return base64.urlsafe_b64encode(key_material)
 
     def _load_or_create_fernet(self) -> Fernet:

@@ -44,8 +44,10 @@ zeroconf>=0.131             # mDNS/Zeroconf peer discovery
 
 # ── Innovation #4: Streaming Voice Duplex ─────────────────────────────────────
 faster-whisper>=1.0         # Local offline STT (faster than original whisper)
+av>=11,<19                  # faster-whisper 1.2.1 requires PyAV <19 (metadata_errors removed in 19)
 # kokoro>=0.9.4             # Neural TTS (install separately: pip install kokoro)
-# piper-tts                 # Alternative TTS (install separately)
+# edge-tts>=7.0             # Optional free neural TTS fallback (install separately)
+# piper-tts                 # Alternative offline TTS (install separately)
 
 # ── Innovation #5: MCP Hub & Auto-Forge ───────────────────────────────────────
 # (MCP servers started via npx — Node.js required for JS-based servers)

@@ -16,6 +16,7 @@ from __future__ import annotations
 import ast
 import json
 import logging
+import os
 import shutil
 import sys
 import time
@@ -56,7 +57,37 @@ MANIFEST = SkillManifest(
 )
 
 _ARTIFACT_EXTENSIONS = {".png", ".jpg", ".jpeg", ".svg", ".csv", ".json", ".html", ".md", ".txt"}
-_BLOCKED_IMPORTS = {"ctypes", "winreg"}
+_ALLOWED_IMPORTS = frozenset({
+    "math", "cmath", "statistics", "decimal", "fractions", "random",
+    "json", "csv", "re", "string", "textwrap", "datetime", "time", "calendar",
+    "collections", "itertools", "functools", "operator", "heapq", "bisect",
+    "copy", "dataclasses", "typing", "enum", "hashlib", "hmac", "base64",
+    "uuid", "struct", "array", "numbers", "difflib", "pprint", "unicodedata",
+})
+_BLOCKED_BUILTINS = frozenset({
+    "eval", "exec", "compile", "__import__", "input", "breakpoint",
+    "getattr", "setattr", "delattr", "globals", "locals", "vars", "dir",
+})
+
+# Prepended inside subprocess mode so `open()` stays confined to the run workspace
+_SANDBOX_OPEN_PRELUDE = """
+import builtins as _rk_builtins
+import os as _rk_os
+
+_rk_orig_open = _rk_builtins.open
+_rk_ws = _rk_os.path.realpath(_rk_os.getcwd())
+
+def _rk_safe_open(file, *args, **kwargs):
+    if isinstance(file, int):
+        raise PermissionError("Numeric file descriptor open blocked in sandbox.")
+    target = _rk_os.path.realpath(_rk_os.path.join(_rk_ws, str(file)))
+    if _rk_os.path.commonpath([_rk_ws, target]) != _rk_ws:
+        raise PermissionError(f"Sandbox blocked file access outside workspace: {file}")
+    return _rk_orig_open(target, *args, **kwargs)
+
+_rk_builtins.open = _rk_safe_open
+del _rk_builtins, _rk_os, _rk_orig_open, _rk_ws, _rk_safe_open
+""".lstrip()
 
 
 def get_artifacts_root() -> Path:
@@ -66,7 +97,7 @@ def get_artifacts_root() -> Path:
 
 
 def _validate_python_ast(code: str) -> str | None:
-    """Reject syntax errors and known sandbox-escape modules upfront."""
+    """Enforce a strict AST allowlist (imports, dunder attrs, dangerous builtins)."""
     try:
         tree = ast.parse(code)
     except SyntaxError as exc:
@@ -76,12 +107,16 @@ def _validate_python_ast(code: str) -> str | None:
         if isinstance(node, ast.Import):
             for alias in node.names:
                 mod = alias.name.split(".")[0]
-                if mod in _BLOCKED_IMPORTS:
-                    return f"Blocked import '{mod}' in sandboxed code interpreter."
-        elif isinstance(node, ast.ImportFrom) and node.module:
-            mod = node.module.split(".")[0]
-            if mod in _BLOCKED_IMPORTS:
-                return f"Blocked import '{mod}' in sandboxed code interpreter."
+                if mod not in _ALLOWED_IMPORTS:
+                    return f"Blocked import '{mod}' in sandboxed code interpreter (not in allowlist)."
+        elif isinstance(node, ast.ImportFrom):
+            mod = (node.module or "").split(".")[0]
+            if not mod or mod not in _ALLOWED_IMPORTS:
+                return f"Blocked import '{mod or 'relative'}' in sandboxed code interpreter (not in allowlist)."
+        elif isinstance(node, ast.Attribute) and node.attr.startswith("__") and node.attr.endswith("__"):
+            return f"Blocked dunder attribute access '{node.attr}' in sandboxed code interpreter."
+        elif isinstance(node, ast.Name) and node.id in _BLOCKED_BUILTINS:
+            return f"Blocked builtin '{node.id}' in sandboxed code interpreter."
     return None
 
 
@@ -108,6 +143,14 @@ def execute_code(
         ast_err = _validate_python_ast(code)
         if ast_err:
             return {"ok": False, "error": ast_err}
+    elif lang == "bash" and not use_docker and os.environ.get("RAGNAROK_ALLOW_UNSANDBOXED_BASH") != "1":
+        return {
+            "ok": False,
+            "error": (
+                "Bash execution requires Docker sandboxing (set [code_interpreter].use_docker = true) "
+                "or explicit opt-in RAGNAROK_ALLOW_UNSANDBOXED_BASH=1."
+            ),
+        }
 
     run_id = uuid.uuid4().hex[:12]
     work_dir = get_artifacts_root() / run_id
@@ -115,23 +158,30 @@ def execute_code(
 
     script_name = "_run.py" if lang == "python" else "_run.sh"
     script_path = work_dir / script_name
-    script_path.write_text(code, encoding="utf-8")
+    payload = (_SANDBOX_OPEN_PRELUDE + code) if (lang == "python" and not use_docker) else code
+    script_path.write_text(payload, encoding="utf-8")
 
     if use_docker:
         image = str(cfg.get("docker_image", "python:3.12-slim"))
-        inner_cmd = ["python", f"/workspace/{script_name}"] if lang == "python" else ["bash", f"/workspace/{script_name}"]
+        inner_cmd = ["python", "-I", "-B", f"/workspace/{script_name}"] if lang == "python" else ["bash", f"/workspace/{script_name}"]
         cmd = [
             "docker", "run", "--rm",
             "--network=none",
+            "--read-only",
+            "--tmpfs", "/tmp:size=64m",
             "--memory=256m",
             "--cpus=1",
+            "--pids-limit=100",
+            "--cap-drop=ALL",
+            "--security-opt=no-new-privileges",
+            "--user", "65534:65534",
             "-v", f"{work_dir}:/workspace:rw",
             "-w", "/workspace",
             image,
             *inner_cmd,
         ]
     else:
-        cmd = [sys.executable, str(script_path)] if lang == "python" else ["bash", str(script_path)]
+        cmd = [sys.executable, "-I", "-B", "-S", str(script_path)] if lang == "python" else ["bash", str(script_path)]
 
     sandbox = SubprocessSandbox(
         path_sandbox=None,

@@ -17,6 +17,7 @@ import logging
 import queue
 import threading
 import time
+import uuid
 from dataclasses import dataclass, field
 from enum import Enum
 from typing import Any, Callable
@@ -116,7 +117,7 @@ class ApprovalManager:
         """
         timeout = timeout_sec if timeout_sec is not None else self.timeout_sec
         req = ApprovalRequest(
-            request_id=f"appr-{int(time.time() * 1000)}",
+            request_id=f"appr-{uuid.uuid4().hex[:12]}",
             tool_name=tool_name,
             args=dict(args),
             risk_level=risk_level,

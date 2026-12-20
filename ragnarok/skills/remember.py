@@ -22,10 +22,9 @@ logger = logging.getLogger(__name__)
 MANIFEST = {
     "name": "remember",
     "description": (
-        "Stores personal data, facts, or preferences into persistent long-term memory "
-        "inside C:\\Users\\divye\\OneDrive\\Desktop\\RAGNAROK_MEMORY so it remains available "
-        "across every conversation session. "
-        "Use whenever the user shares a personal preference, contact info, goal, or asks you to remember something."
+        "Stores personal data, facts, or preferences into persistent local long-term memory "
+        "inside the configured Ragnarok data directory so it remains available across sessions. "
+        "Refuses to store raw passwords, API keys, OTPs, or payment card numbers."
     ),
     "risk_level": "low",
     "required_permissions": [],
@@ -52,23 +51,29 @@ def run(args: dict) -> str:
     if not text:
         return "Error: Memory text cannot be empty."
 
+    from ragnarok.safety.secret_masker import SecretMasker
+    if SecretMasker.looks_secret(text):
+        return (
+            "Blocked: Refusing to save raw secrets, passwords, API keys, OTPs, or card numbers "
+            "into long-term memory. Store credentials in the encrypted vault instead."
+        )
+
     importance = float(args.get("importance", 0.85))
     tag = (args.get("tag") or "personal").strip()
 
-    # 1. Ensure RAGNAROK_MEMORY directory structure exists
+    # 1. Ensure allowed memory directory structure exists
     memory_root = settings.allowed_folders[0] if settings.allowed_folders else settings.db_dir
     knowledge_dir = settings.knowledge_dir
     knowledge_dir.mkdir(parents=True, exist_ok=True)
 
-    # 2. Store in persistent SQLite / Encrypted DB
+    # 2. Store in persistent SQLite DB (empty list instead of misleading zero vector when embed unavailable)
     db = MemoryDB()
     now = time.time()
-    dummy_vec = [0.0] * 768
     try:
         from ragnarok import llm
         vector = llm.embed(text)
     except Exception:
-        vector = dummy_vec
+        vector = []
 
     import uuid
     mem_id = str(uuid.uuid4())

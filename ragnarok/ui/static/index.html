@@ -38,7 +38,7 @@
 <!-- Embedded ThreeJS Interactive Reactive Segmented Sphere -->
 <!-- STITCH_THREEJS_START:ANIMATION_27 class="absolute inset-0 w-full h-full bg-transparent" -->
 <div class="absolute inset-0 w-full h-full bg-transparent" style="display:block;">
-<script src="https://ajax.googleapis.com/ajax/libs/threejs/r125/three.min.js"></script>
+<script src="/static/three.min.js"></script>
 <div id="threejs-container-ANIMATION_27" style="width:100%;height:100%"></div>
 <script>
 (function() {
@@ -458,7 +458,11 @@
     if (curMode === 'listening') {
       simulatedAudioLevel += 0.2 * Math.sin(time * 9.5);
     }
-    const currentLevel = Math.max(0.12, simulatedAudioLevel * 0.75);
+    // Prefer real Web Audio AnalyserNode level when mic/TTS audio is active
+    const liveAudio = (typeof window._ragnarokAudioLevel === 'number' && window._ragnarokAudioLevel > 0.02)
+      ? Math.min(1.0, window._ragnarokAudioLevel * 1.6)
+      : null;
+    const currentLevel = liveAudio !== null ? Math.max(0.14, liveAudio) : Math.max(0.12, simulatedAudioLevel * 0.75);
 
     let targetBaseExpansion = 8;
     let targetDynamicExpansion = 28 * currentLevel;
@@ -1222,6 +1226,8 @@
           isRagnarokSpeaking = true;
           _speakStartedAt = Date.now();
           currentSpokenNormalized = clean.toLowerCase().replace(/[^a-z0-9\s]/g, ' ').replace(/\s+/g, ' ').trim();
+          window._spokenHistory = (window._spokenHistory || []).filter(e => (Date.now() - e.ts) < 20000);
+          window._spokenHistory.push({ ts: Date.now(), text: currentSpokenNormalized });
           stopWakeWordListener();
           stopBargeInListener();
           synth.cancel();
@@ -1230,6 +1236,8 @@
             if (gen !== _activeSpeakGen) return;
             window._activeUtterance = null;
             isRagnarokSpeaking = false;
+            window._speakEndedAt = Date.now();
+            // Keep rolling history for 0.6s+ post-TTS room-echo tail instead of clearing immediately
             currentSpokenNormalized = '';
             if (bargeInRec && bargeInRec._interrupted) {
               // User interrupted mid-speech; bargeInRec is already capturing their utterance
@@ -1458,20 +1466,53 @@
       }
     }
 
+    function _echoWordMatch(a, b) {
+      if (a === b) return true;
+      return a.length >= 4 && b.length >= 4 && a.slice(0, 4) === b.slice(0, 4);
+    }
+
+    function _echoRunRatio(heardWords, spokenWords, minRun = 3) {
+      if (!heardWords.length || !spokenWords.length) return 0;
+      const matched = new Array(heardWords.length).fill(false);
+      let i = 0;
+      while (i <= heardWords.length - minRun) {
+        let best = 0;
+        for (let j = 0; j < spokenWords.length; j++) {
+          let k = 0;
+          while (i + k < heardWords.length && j + k < spokenWords.length && _echoWordMatch(heardWords[i + k], spokenWords[j + k])) {
+            k++;
+          }
+          if (k > best) best = k;
+        }
+        if (best >= minRun) {
+          for (let k = 0; k < best; k++) matched[i + k] = true;
+          i += best;
+        } else {
+          i++;
+        }
+      }
+      return matched.filter(Boolean).length / heardWords.length;
+    }
+
     function isEchoOfSpokenText(rawPhrase) {
-      if (!currentSpokenNormalized) return false;
+      const now = Date.now();
+      const hist = (window._spokenHistory || []).filter(e => (now - e.ts) < 20000);
+      window._spokenHistory = hist;
+      const combinedSpoken = [currentSpokenNormalized, ...hist.map(e => e.text)].filter(Boolean).join(' ');
+      if (!combinedSpoken) return false;
       const norm = rawPhrase.toLowerCase().replace(/[^a-z0-9\s]/g, ' ').replace(/\s+/g, ' ').trim();
       if (!norm) return true;
-      // Ignore very short 1-word fragments that are almost always TTS bleed / noise
       const words = norm.split(' ').filter(Boolean);
       const isControlCmd = /^(?:(?:hey|ok|okay|hi)\s+)?june$|^(?:stop|quiet|shut up|cancel|wait|pause)$/.test(norm);
       if (words.length === 1 && !isControlCmd) return true;
-      // Exact substring match against what Ragnarok is currently speaking -> speaker echo
-      if (norm.length >= 4 && currentSpokenNormalized.includes(norm)) return true;
-      if (words.length >= 2) {
-        const spokenWords = new Set(currentSpokenNormalized.split(' '));
-        const overlap = words.filter(w => spokenWords.has(w)).length / words.length;
-        if (overlap >= 0.5) return true;
+      // Short room-echo tail guard (0.6s after TTS finishes)
+      if (!isRagnarokSpeaking && window._speakEndedAt && (now - window._speakEndedAt) < 600 && !isControlCmd) {
+        return true;
+      }
+      if (norm.length >= 6 && combinedSpoken.includes(norm)) return true;
+      if (words.length >= 4) {
+        const spokenWords = combinedSpoken.split(' ').filter(Boolean);
+        if (_echoRunRatio(words, spokenWords, 3) >= 0.70) return true;
       }
       return false;
     }
@@ -2225,18 +2266,29 @@
                 if (!rawJson) continue;
                 try {
                   const evData = JSON.parse(rawJson);
-                  if (currentEv === 'token' && evData.token) {
+                  if (currentEv === 'status') {
+                    const sl = document.getElementById('status-label');
+                    if (sl && evData.phase) {
+                      const eff = evData.effort ? ` (${evData.effort.toUpperCase()})` : '';
+                      sl.textContent = `${String(evData.phase).toUpperCase()}${eff}`;
+                    }
+                  } else if (currentEv === 'token' && evData.token) {
                     streamedText += evData.token;
                     if (liveBubble) liveBubble.innerHTML = formatResponse(streamedText);
                     if (outputEl) outputEl.scrollTop = outputEl.scrollHeight;
                   } else if (currentEv === 'tool_call' && evData.name) {
                     appendCliOutput(`<div class="text-[10px] text-secondary font-mono">⚡ Running tool: <strong>${escapeHtml(evData.name)}</strong></div>`);
+                  } else if (currentEv === 'tool_result' && evData.name) {
+                    appendCliOutput(`<div class="text-[9.5px] text-primary/80 font-mono">✓ Completed: <strong>${escapeHtml(evData.name)}</strong></div>`);
                   } else if (currentEv === 'done') {
                     data = evData;
                   } else if (currentEv === 'error') {
                     throw new Error(evData.error || 'Stream error');
                   }
-                } catch(parseErr) {}
+                } catch(parseErr) {
+                  if (currentEv === 'error') throw parseErr;
+                  console.warn('SSE parse warning:', currentEv, parseErr);
+                }
               }
             }
           }

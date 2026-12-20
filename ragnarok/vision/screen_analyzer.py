@@ -26,7 +26,41 @@ from ragnarok.config import settings
 logger = logging.getLogger(__name__)
 
 # Preferred vision models in priority order
-RECOMMENDED_VISION_MODELS = ["llava", "llama3.2-vision", "minicpm-v", "llava-phi3"]
+RECOMMENDED_VISION_MODELS = ["llava", "llama3.2-vision", "minicpm-v", "llava-phi3", "moondream"]
+
+# 120s circuit breaker for failing cloud vision models (OpenUltron vision_mode.py parity)
+_VISION_DOWN_UNTIL: dict[str, float] = {}
+_VISION_COOLDOWN_SEC = 120.0
+
+
+def _is_valid_image_bytes(data: bytes) -> bool:
+    """Verify PNG/JPEG/WEBP magic bytes before shipping frames to any vision endpoint."""
+    if not data or len(data) < 12:
+        return False
+    return (
+        data.startswith(b"\x89PNG\r\n\x1a\n")
+        or data.startswith(b"\xff\xd8\xff")
+        or (data.startswith(b"RIFF") and data[8:12] == b"WEBP")
+    )
+
+
+def _ollama_moondream_call(image_bytes: bytes, prompt: str, model: str = "moondream", timeout: float = 45.0) -> str:
+    b64_img = base64.b64encode(image_bytes).decode("ascii")
+    with httpx.Client(timeout=timeout) as client:
+        r = client.post(
+            f"{settings.ollama_url.rstrip('/')}/api/generate",
+            json={"model": model, "prompt": prompt, "images": [b64_img], "stream": False},
+        )
+        r.raise_for_status()
+        ans = (r.json().get("response") or "").strip()
+        if not ans:
+            r2 = client.post(
+                f"{settings.ollama_url.rstrip('/')}/api/generate",
+                json={"model": model, "prompt": "Describe this image in detail.", "images": [b64_img], "stream": False},
+            )
+            r2.raise_for_status()
+            ans = (r2.json().get("response") or "").strip()
+    return ans
 
 
 def get_screen_metadata(image_bytes: bytes) -> dict[str, Any]:
@@ -56,125 +90,115 @@ def analyze_screen_frame(
     image_bytes: bytes,
     question: str = "",
     vision_model: str = "llava",
+    local_only: bool = False,
 ) -> dict[str, Any]:
     """
-    Send a screen frame (PNG/JPEG bytes) to Ollama's multimodal vision API.
-
-    Returns:
-        {
-            "answer": str,
-            "model": str,
-            "latency_ms": float,
-            "metadata": dict,
-            "status": "success" | "model_missing" | "error"
-        }
+    Analyze a screen frame (PNG/JPEG/WEBP bytes).
+    Uses cloud vision (with 120s per-model circuit breaker) when `openai_compatible`
+    is active and `local_only=False`; falls back cleanly to local Ollama vision.
     """
     t0 = time.perf_counter()
     prompt = question.strip() or "Describe what you see on this shared laptop screen in detail. If there is code, text, or errors, summarize them clearly."
     model = vision_model.strip() or "llava"
-
     meta = get_screen_metadata(image_bytes)
 
+    if not _is_valid_image_bytes(image_bytes):
+        return {
+            "answer": "Invalid or empty image frame (expected PNG/JPEG/WEBP).",
+            "model": model,
+            "latency_ms": round((time.perf_counter() - t0) * 1000.0, 1),
+            "metadata": meta,
+            "status": "error",
+        }
+
     from ragnarok import llm  # late import
-    if model.lower().startswith("moondream"):
+
+    # Explicit local moondream request (or local_only privacy mode)
+    if local_only and model.lower().startswith("moondream"):
         try:
-            import httpx
-            from ragnarok.config import settings
-            b64_img = base64.b64encode(image_bytes).decode("ascii")
-            with httpx.Client(timeout=60.0) as client:
-                r = client.post(
-                    f"{settings.ollama_url.rstrip('/')}/api/generate",
-                    json={"model": model, "prompt": prompt, "images": [b64_img], "stream": False},
-                )
-                r.raise_for_status()
-                ans = (r.json().get("response") or "").strip()
-                if not ans:
-                    r2 = client.post(
-                        f"{settings.ollama_url.rstrip('/')}/api/generate",
-                        json={"model": model, "prompt": "Describe this image in detail.", "images": [b64_img], "stream": False},
-                    )
-                    r2.raise_for_status()
-                    ans = (r2.json().get("response") or "").strip()
-            latency_ms = (time.perf_counter() - t0) * 1000.0
+            ans = _ollama_moondream_call(image_bytes, prompt, model=model, timeout=60.0)
             return {
                 "answer": ans or "No response from moondream.",
                 "model": f"{model} (local Ollama)",
-                "latency_ms": round(latency_ms, 1),
+                "latency_ms": round((time.perf_counter() - t0) * 1000.0, 1),
                 "metadata": meta,
                 "status": "success",
             }
         except Exception as exc:
-            latency_ms = (time.perf_counter() - t0) * 1000.0
             return {
                 "answer": f"Local moondream error: {exc}",
                 "model": model,
-                "latency_ms": round(latency_ms, 1),
+                "latency_ms": round((time.perf_counter() - t0) * 1000.0, 1),
                 "metadata": meta,
                 "status": "error",
             }
 
-    if llm._active_provider() == "openai_compatible":
-        chosen_model = model if model not in ("llava", "minicpm-v", "llama3.2-vision", "") else llm.select_model_for_task(prompt, task_type="vision")
+    if not local_only and llm._active_provider() == "openai_compatible":
+        chosen_model = (
+            model
+            if model not in ("llava", "minicpm-v", "llama3.2-vision", "moondream", "")
+            else llm.select_model_for_task(prompt, task_type="vision")
+        )
+        fallback_vlm = "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning"
+        candidates = [chosen_model] + ([fallback_vlm] if chosen_model != fallback_vlm else [])
+        now = time.time()
+        last_exc: Exception | None = None
+
+        for cand in candidates:
+            if _VISION_DOWN_UNTIL.get(cand, 0.0) > now:
+                continue
+            try:
+                answer, used_model = llm.vision_chat(image_bytes, prompt, model=cand)
+                return {
+                    "answer": answer,
+                    "model": used_model,
+                    "latency_ms": round((time.perf_counter() - t0) * 1000.0, 1),
+                    "metadata": meta,
+                    "status": "success",
+                }
+            except Exception as exc:
+                last_exc = exc
+                _VISION_DOWN_UNTIL[cand] = time.time() + _VISION_COOLDOWN_SEC
+                logger.warning("Cloud vision '%s' failed (%s); circuit open %ds", cand, exc, int(_VISION_COOLDOWN_SEC))
+
+        # Final automatic fallback: local Ollama moondream
         try:
-            answer, used_model = llm.vision_chat(image_bytes, prompt, model=chosen_model)
-            latency_ms = (time.perf_counter() - t0) * 1000.0
+            ans = _ollama_moondream_call(image_bytes, prompt, model="moondream", timeout=45.0)
+            if ans:
+                return {
+                    "answer": ans,
+                    "model": "moondream (local Ollama fallback)",
+                    "latency_ms": round((time.perf_counter() - t0) * 1000.0, 1),
+                    "metadata": meta,
+                    "status": "success",
+                }
+        except Exception as local_exc:
+            logger.debug("Local Ollama moondream fallback unavailable: %s", local_exc)
+
+        return {
+            "answer": f"Vision analysis error: {last_exc or 'All vision backends unavailable.'}",
+            "model": chosen_model,
+            "latency_ms": round((time.perf_counter() - t0) * 1000.0, 1),
+            "metadata": meta,
+            "status": "error",
+        }
+
+    # Explicit moondream call when on Ollama provider
+    if model.lower().startswith("moondream"):
+        try:
+            ans = _ollama_moondream_call(image_bytes, prompt, model=model, timeout=60.0)
             return {
-                "answer": answer,
-                "model": used_model,
-                "latency_ms": round(latency_ms, 1),
+                "answer": ans or "No response from moondream.",
+                "model": f"{model} (local Ollama)",
+                "latency_ms": round((time.perf_counter() - t0) * 1000.0, 1),
                 "metadata": meta,
                 "status": "success",
             }
         except Exception as exc:
-            # Fallback to alternate NIM vision model if primary vision model fails
-            fallback_vlm = "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning"
-            if chosen_model != fallback_vlm:
-                try:
-                    answer, used_model = llm.vision_chat(image_bytes, prompt, model=fallback_vlm)
-                    latency_ms = (time.perf_counter() - t0) * 1000.0
-                    return {
-                        "answer": answer,
-                        "model": used_model,
-                        "latency_ms": round(latency_ms, 1),
-                        "metadata": meta,
-                        "status": "success",
-                    }
-                except Exception:
-                    pass
-            # Final automatic fallback: local Ollama small vision model (e.g. moondream)
-            try:
-                import httpx
-                from ragnarok.config import settings
-                b64_img = base64.b64encode(image_bytes).decode("ascii")
-                with httpx.Client(timeout=45.0) as client:
-                    r = client.post(
-                        f"{settings.ollama_url.rstrip('/')}/api/generate",
-                        json={
-                            "model": "moondream",
-                            "prompt": prompt,
-                            "images": [b64_img],
-                            "stream": False,
-                        },
-                    )
-                    if r.status_code == 200:
-                        ans = (r.json().get("response") or "").strip()
-                        if ans:
-                            latency_ms = (time.perf_counter() - t0) * 1000.0
-                            return {
-                                "answer": ans,
-                                "model": "moondream (local Ollama fallback)",
-                                "latency_ms": round(latency_ms, 1),
-                                "metadata": meta,
-                                "status": "success",
-                            }
-            except Exception as local_exc:
-                logger.debug("Local Ollama moondream fallback unavailable: %s", local_exc)
-
-            latency_ms = (time.perf_counter() - t0) * 1000.0
             return {
-                "answer": f"Vision analysis error: {exc}",
-                "model": chosen_model,
-                "latency_ms": round(latency_ms, 1),
+                "answer": f"Local moondream error: {exc}",
+                "model": model,
+                "latency_ms": round((time.perf_counter() - t0) * 1000.0, 1),
                 "metadata": meta,
                 "status": "error",
             }

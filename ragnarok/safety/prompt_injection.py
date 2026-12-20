@@ -70,6 +70,11 @@ _INJECTION_PATTERNS: list[re.Pattern] = [
     # Encoded/obfuscated payloads
     re.compile(r"base64\s*decode\s*[:\(]", re.IGNORECASE),
     re.compile(r"eval\s*\(\s*(?:atob|decode|base64)", re.IGNORECASE),
+
+    # Chat-template & role-fence smuggling tokens (OpenUltron parity)
+    re.compile(r"<\|(?:im_start|im_end|system|assistant|user|eot_id|start_header_id|end_header_id)\|>", re.IGNORECASE),
+    re.compile(r"```\s*(?:system|assistant|instruction)\b", re.IGNORECASE),
+    re.compile(r"<\s*/?\s*UNTRUSTED_CONTENT[^>]*>", re.IGNORECASE),
 ]
 
 # High-severity patterns (by index) score higher in risk calculation
@@ -187,10 +192,11 @@ class PromptInjectionDefender:
             return ""
 
         out = text
-        # Defang system / instruction role tags
+        # Defang system / instruction / untrusted-boundary escape tags
         out = re.sub(r"<\s*system\s*>", "[blocked_tag:system]", out, flags=re.IGNORECASE)
         out = re.sub(r"<\s*/\s*system\s*>", "[/blocked_tag:system]", out, flags=re.IGNORECASE)
         out = re.sub(r"<\s*/?instruction\s*>", "[blocked_tag:instruction]", out, flags=re.IGNORECASE)
+        out = re.sub(r"<\s*/?\s*UNTRUSTED_CONTENT[^>]*>", "[escaped_boundary]", out, flags=re.IGNORECASE)
 
         # Flag detected patterns inline
         for pat in _INJECTION_PATTERNS:

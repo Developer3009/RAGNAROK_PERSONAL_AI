@@ -14,6 +14,7 @@ from __future__ import annotations
 import json
 import re
 import sqlite3
+import threading
 import time
 import uuid
 from dataclasses import dataclass, field
@@ -100,28 +101,39 @@ class SessionManager:
         self._registry = registry
         self._approval_cb = approval_cb
         self._memory_fn = memory_fn
+        self._permission_manager = None
         self._db_path = db_path or (settings.db_dir / _SESSIONS_DB_NAME)
         self._db_path.parent.mkdir(parents=True, exist_ok=True)
+        self._lock = threading.RLock()
 
         self._conn = sqlite3.connect(str(self._db_path), check_same_thread=False)
         self._conn.row_factory = sqlite3.Row
-        self._conn.execute("PRAGMA journal_mode=WAL")
-        self._conn.execute("PRAGMA foreign_keys=ON")
-        self._conn.executescript(_SCHEMA_SQL)
-        self._conn.commit()
+        with self._lock:
+            self._conn.execute("PRAGMA journal_mode=WAL")
+            self._conn.execute("PRAGMA foreign_keys=ON")
+            self._conn.executescript(_SCHEMA_SQL)
+            self._conn.commit()
 
         self._agents: dict[str, AgentLoop] = {}
         self.ensure_default_session()
 
+    def set_permission_manager(self, pm: Any) -> None:
+        self._permission_manager = pm
+        with self._lock:
+            for ag in self._agents.values():
+                ag._permissions = pm
+
     def close(self) -> None:
-        self._conn.close()
+        with self._lock:
+            self._conn.close()
 
     def ensure_default_session(self) -> dict[str, Any]:
-        row = self._conn.execute(
-            "SELECT * FROM sessions ORDER BY updated_at DESC LIMIT 1"
-        ).fetchone()
-        if row:
-            return dict(row)
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM sessions ORDER BY updated_at DESC LIMIT 1"
+            ).fetchone()
+            if row:
+                return dict(row)
         return self.create_session(title="Default Session")
 
     def create_session(
@@ -132,30 +144,33 @@ class SessionManager:
     ) -> dict[str, Any]:
         sid = str(uuid.uuid4())
         now = time.time()
-        self._conn.execute(
-            """
-            INSERT INTO sessions (id, title, workspace_path, model_override, created_at, updated_at)
-            VALUES (?, ?, ?, ?, ?, ?)
-            """,
-            (sid, title.strip() or "New Session", workspace_path, model_override, now, now),
-        )
-        self._conn.commit()
+        with self._lock:
+            self._conn.execute(
+                """
+                INSERT INTO sessions (id, title, workspace_path, model_override, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?)
+                """,
+                (sid, title.strip() or "New Session", workspace_path, model_override, now, now),
+            )
+            self._conn.commit()
         return self.get_session(sid)  # type: ignore[return-value]
 
     def list_sessions(self, limit: int = 50) -> list[dict[str, Any]]:
-        rows = self._conn.execute(
-            """
-            SELECT s.*, (SELECT COUNT(*) FROM session_messages m WHERE m.session_id = s.id) AS message_count
-            FROM sessions s
-            ORDER BY s.updated_at DESC
-            LIMIT ?
-            """,
-            (limit,),
-        ).fetchall()
+        with self._lock:
+            rows = self._conn.execute(
+                """
+                SELECT s.*, (SELECT COUNT(*) FROM session_messages m WHERE m.session_id = s.id) AS message_count
+                FROM sessions s
+                ORDER BY s.updated_at DESC
+                LIMIT ?
+                """,
+                (limit,),
+            ).fetchall()
         return [dict(r) for r in rows]
 
     def get_session(self, session_id: str) -> dict[str, Any] | None:
-        row = self._conn.execute("SELECT * FROM sessions WHERE id = ?", (session_id,)).fetchone()
+        with self._lock:
+            row = self._conn.execute("SELECT * FROM sessions WHERE id = ?", (session_id,)).fetchone()
         return dict(row) if row else None
 
     def update_session(self, session_id: str, *, title: str | None = None, workspace_path: str | None = None) -> dict[str, Any] | None:
@@ -172,21 +187,24 @@ class SessionManager:
         updates.append("updated_at = ?")
         params.append(time.time())
         params.append(session_id)
-        self._conn.execute(f"UPDATE sessions SET {', '.join(updates)} WHERE id = ?", params)
-        self._conn.commit()
+        with self._lock:
+            self._conn.execute(f"UPDATE sessions SET {', '.join(updates)} WHERE id = ?", params)
+            self._conn.commit()
         return self.get_session(session_id)
 
     def delete_session(self, session_id: str) -> bool:
-        self._agents.pop(session_id, None)
-        cur = self._conn.execute("DELETE FROM sessions WHERE id = ?", (session_id,))
-        self._conn.commit()
-        return cur.rowcount > 0
+        with self._lock:
+            self._agents.pop(session_id, None)
+            cur = self._conn.execute("DELETE FROM sessions WHERE id = ?", (session_id,))
+            self._conn.commit()
+            return cur.rowcount > 0
 
     def get_messages(self, session_id: str, limit: int = 100) -> list[dict[str, Any]]:
-        rows = self._conn.execute(
-            "SELECT * FROM session_messages WHERE session_id = ? ORDER BY created_at ASC LIMIT ?",
-            (session_id, limit),
-        ).fetchall()
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM session_messages WHERE session_id = ? ORDER BY created_at ASC LIMIT ?",
+                (session_id, limit),
+            ).fetchall()
         out: list[dict[str, Any]] = []
         for r in rows:
             d = dict(r)
@@ -207,15 +225,16 @@ class SessionManager:
         now = time.time()
         tc_list = tool_calls or []
         art_list = artifacts if artifacts is not None else (extract_artifacts(content) if role == "assistant" else [])
-        self._conn.execute(
-            """
-            INSERT INTO session_messages (id, session_id, role, content, tool_calls, artifacts, created_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?)
-            """,
-            (mid, session_id, role, content, json.dumps(tc_list), json.dumps(art_list), now),
-        )
-        self._conn.execute("UPDATE sessions SET updated_at = ? WHERE id = ?", (now, session_id))
-        self._conn.commit()
+        with self._lock:
+            self._conn.execute(
+                """
+                INSERT INTO session_messages (id, session_id, role, content, tool_calls, artifacts, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                (mid, session_id, role, content, json.dumps(tc_list), json.dumps(art_list), now),
+            )
+            self._conn.execute("UPDATE sessions SET updated_at = ? WHERE id = ?", (now, session_id))
+            self._conn.commit()
         return {
             "id": mid,
             "session_id": session_id,
@@ -227,22 +246,25 @@ class SessionManager:
         }
 
     def get_agent(self, session_id: str) -> AgentLoop:
-        if session_id in self._agents:
-            return self._agents[session_id]
+        with self._lock:
+            if session_id in self._agents:
+                return self._agents[session_id]
 
-        sess = self.get_session(session_id)
-        if not sess:
-            raise KeyError(f"Session '{session_id}' not found")
+            sess = self.get_session(session_id)
+            if not sess:
+                raise KeyError(f"Session '{session_id}' not found")
 
-        agent = AgentLoop(
-            registry=self._registry,
-            approval_cb=self._approval_cb,
-            memory_fn=self._memory_fn,
-        )
-        # Rehydrate prior messages from SQLite
-        prior = self.get_messages(session_id, limit=settings.history_turns * 2)
-        if prior:
-            snapshot = [{"role": m["role"], "content": m["content"]} for m in prior if m["role"] in ("user", "assistant")]
-            agent._history = MessageHistory.from_snapshot(snapshot)
-        self._agents[session_id] = agent
-        return agent
+            agent = AgentLoop(
+                registry=self._registry,
+                approval_cb=self._approval_cb,
+                memory_fn=self._memory_fn,
+                permission_manager=self._permission_manager,
+            )
+            agent.model_override = sess.get("model_override") or None
+            agent.workspace_path = sess.get("workspace_path") or None
+            prior = self.get_messages(session_id, limit=settings.history_turns * 2)
+            if prior:
+                snapshot = [{"role": m["role"], "content": m["content"]} for m in prior if m["role"] in ("user", "assistant")]
+                agent._history = MessageHistory.from_snapshot(snapshot)
+            self._agents[session_id] = agent
+            return agent

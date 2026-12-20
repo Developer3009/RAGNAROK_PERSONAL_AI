@@ -163,18 +163,33 @@ def transcribe_audio_bytes(
         return _transcribe_openai_whisper(audio, 16000, model_size, language)
 
 
+_WHISPER_HALLUCINATIONS = frozenset({
+    "thank you.", "thank you", "thanks for watching!", "thanks for watching.",
+    "you", "bye.", "subtitles by the amara.org community", ".",
+})
+
+
+def is_virtual_mic(device_name: str) -> bool:
+    """Filter out loopback/virtual microphone sinks during auto-selection."""
+    low = (device_name or "").lower()
+    return any(tok in low for tok in ("monitor of", "virtual", "stereo mix", "cable output", "blackhole"))
+
+
 def _load_faster_whisper_model(model_size: str):
-    """Load faster-whisper on RTX CUDA (float16/int8_float16) with safe CPU int8 fallback."""
+    """Load faster-whisper negotiating CTranslate2 supported compute types (CUDA -> CPU int8)."""
     from faster_whisper import WhisperModel
     try:
         import ctranslate2
         if ctranslate2.get_cuda_device_count() > 0:
-            try:
-                model = WhisperModel(model_size, device="cuda", compute_type="float16")
-                logger.info("faster-whisper loaded on CUDA float16 (%s)", model_size)
-                return model
-            except Exception as exc:
-                logger.warning("faster-whisper CUDA float16 unavailable (%s); trying CPU int8", exc)
+            supported = ctranslate2.get_supported_compute_types("cuda")
+            for ctype in ("float16", "int8_float16", "int8"):
+                if ctype in supported:
+                    try:
+                        model = WhisperModel(model_size, device="cuda", compute_type=ctype)
+                        logger.info("faster-whisper loaded on CUDA %s (%s)", ctype, model_size)
+                        return model
+                    except Exception as exc:
+                        logger.warning("faster-whisper CUDA %s unavailable (%s)", ctype, exc)
     except Exception:
         pass
     model = WhisperModel(model_size, device="cpu", compute_type="int8")
@@ -212,7 +227,9 @@ def _transcribe_faster_whisper(
                 language=language or None,
                 beam_size=1,
             )
-        text = " ".join(seg.text.strip() for seg in segments)
+        text = " ".join(seg.text.strip() for seg in segments).strip()
+    if text.lower() in _WHISPER_HALLUCINATIONS:
+        return ""
     logger.info("faster-whisper transcript: %r (lang=%s)", text[:80], info.language)
     return text
 
@@ -273,12 +290,7 @@ def run(args: dict) -> str:
         if not p.exists():
             return f"Error: Audio file not found: {audio_path}"
         try:
-            import soundfile as sf
-            data, sr = sf.read(str(p))
-            if sr != sample_rate:
-                # convert or use as is
-                pass
-            audio = data.flatten()
+            audio = decode_audio_bytes(p.read_bytes(), sample_rate=sample_rate)
         except Exception as exc:
             return f"Error reading audio file: {exc}"
     else:

@@ -8,11 +8,26 @@ Runs uvicorn on localhost (127.0.0.1) only.
 from __future__ import annotations
 
 import argparse
+import os
 import sys
 import webbrowser
 import uvicorn
 
 from ragnarok.ui.app import app, ACTIVE_TOKEN, state
+
+_LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
+
+
+def check_bind_safety(host: str) -> None:
+    """Refuse non-loopback binds unless explicitly opted in (OpenUltron parity)."""
+    normalized = (host or "").strip().strip("[]").lower()
+    if normalized not in _LOOPBACK_HOSTS and os.environ.get("RAGNAROK_ALLOW_REMOTE_BIND") != "1":
+        print(
+            f"SECURITY ERROR: Refusing to bind Ragnarok to non-loopback host '{host}'. "
+            "Use Tailscale Serve + paired phone key, or set RAGNAROK_ALLOW_REMOTE_BIND=1 explicitly.",
+            file=sys.stderr,
+        )
+        sys.exit(1)
 
 
 def start_server(
@@ -20,15 +35,16 @@ def start_server(
     port: int = 8000,
     open_browser: bool = True,
 ) -> None:
-    """Launch the Ragnarok FastAPI web interface bound strictly to localhost."""
-    url = f"http://{host}:{port}/?token={ACTIVE_TOKEN}"
+    """Launch the Ragnarok FastAPI web interface with loopback bind guard."""
+    check_bind_safety(host)
+    # Use URL fragment (#token=) so the token is never sent in HTTP request logs or Referer headers
+    url = f"http://{host}:{port}/#token={ACTIVE_TOKEN}"
     print("=" * 64)
     print("  RAGNAROK LOCAL AI AGENT -- WEB INTERFACE (PHASE 7)")
     print("=" * 64)
     print(f"  Interface URL  : http://{host}:{port}/")
-    print(f"  Security Token : {ACTIVE_TOKEN}")
-    print(f"  Direct Link    : {url}")
-    print("  Binding        : Localhost only (127.0.0.1)")
+    print(f"  Security Token : (active — stored in db/ui_token.txt)")
+    print(f"  Binding        : {host}:{port}")
     print("=" * 64)
     print("  Press Ctrl+C to stop the server.")
     print()
