@@ -59,3 +59,5 @@ data/knowledge/*
 !data/inbox/.gitkeep
 !data/processed/.gitkeep
 !data/knowledge/.gitkeep
+.neon
+node_modules/

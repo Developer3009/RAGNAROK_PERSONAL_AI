@@ -17,7 +17,8 @@ def test_storage_status_unconfigured(monkeypatch):
     st = get_storage_status(verify=False)
     assert st["neon"]["configured"] is False
     assert st["pinecone"]["configured"] is False
-    assert st["redis"]["configured"] is False
+    assert st["redis"]["configured"] is True
+    assert st["redis"]["mode"] == "local_file"
 
 
 def test_pinecone_upsert_and_query():
@@ -72,3 +73,18 @@ def test_neon_store_ping_mocked():
         res = store.ping()
     assert res["ok"] is True
     assert "PostgreSQL 16.4" in res["version"]
+
+
+def test_local_file_redis_persists_across_restart(tmp_path):
+    snap = tmp_path / "local_redis.json"
+    c1 = RedisCache(redis_url="", local_path=snap)
+    assert c1.mode == "local_file"
+    assert c1.set("session:abc", {"user": "divyesh"}, ttl_sec=3600) is True
+    assert snap.exists()
+
+    # Simulate app restart: brand new instance loads snapshot into memory
+    c2 = RedisCache(redis_url="", local_path=snap)
+    assert c2.get("session:abc") == {"user": "divyesh"}
+    assert c2.ping()["keys"] == 1
+    assert c2.delete("session:abc") == 1
+    assert c2.get("session:abc") is None

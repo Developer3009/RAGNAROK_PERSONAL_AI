@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import time
 from dataclasses import dataclass, field
 from typing import Any, Generator
@@ -188,6 +189,90 @@ NVIDIA_TASK_MODELS: dict[str, str] = {
 }
 
 
+_LOCAL_ROUTER_CACHE: dict[str, Any] = {"checked_at": 0.0, "available": False, "model": ""}
+_LOCAL_ROUTER_TTL_SEC = 30.0
+_VALID_ROUTER_LABELS = frozenset({
+    "chat", "vision", "code", "reasoning", "summarize", "translate",
+    "fast", "news", "stocks", "agenda", "browser", "rag", "memory", "system",
+})
+
+
+def _local_router_model() -> str:
+    return (os.environ.get("RAGNAROK_LOCAL_ROUTER_MODEL") or "qwen2.5:1.5b").strip()
+
+
+def _local_router_enabled() -> bool:
+    return (os.environ.get("RAGNAROK_LOCAL_ROUTER_ENABLED") or "true").strip().lower() not in ("0", "false", "no", "off")
+
+
+def is_local_router_available(force_check: bool = False) -> bool:
+    """Return True if a local Ollama server is reachable (cached for 30s)."""
+    if not _local_router_enabled():
+        return False
+    now = time.time()
+    if not force_check and (now - _LOCAL_ROUTER_CACHE["checked_at"]) < _LOCAL_ROUTER_TTL_SEC:
+        return bool(_LOCAL_ROUTER_CACHE["available"])
+    model = _local_router_model()
+    available = False
+    try:
+        with httpx.Client(timeout=0.5) as client:
+            r = client.get(f"{settings.ollama_url.rstrip('/')}/api/tags")
+            if r.status_code == 200:
+                names = [str(m.get("name", "")) for m in (r.json().get("models") or [])]
+                base = model.split(":")[0]
+                available = any(n == model or n.startswith(base + ":") or n == base for n in names)
+    except Exception:
+        available = False
+    _LOCAL_ROUTER_CACHE["checked_at"] = now
+    _LOCAL_ROUTER_CACHE["available"] = available
+    _LOCAL_ROUTER_CACHE["model"] = model
+    return available
+
+
+def route_intent_local(query: str) -> str | None:
+    """
+    Classify user intent using a tiny local Ollama model (e.g. qwen2.5:1.5b on RTX 3050).
+    Returns one of _VALID_ROUTER_LABELS, or None if Ollama is unavailable/uncertain.
+    """
+    text = (query or "").strip()
+    if not text or not is_local_router_available():
+        return None
+    prompt = (
+        "Classify the user request into EXACTLY ONE word from: "
+        "chat, vision, code, reasoning, summarize, translate, fast, "
+        "news, stocks, agenda, browser, rag, memory, system.\n"
+        f"Request: {text[:300]}\nLabel:"
+    )
+    try:
+        with httpx.Client(timeout=1.5) as client:
+            r = client.post(
+                f"{settings.ollama_url.rstrip('/')}/api/generate",
+                json={
+                    "model": _local_router_model(),
+                    "prompt": prompt,
+                    "stream": False,
+                    "options": {"temperature": 0.0, "num_predict": 8},
+                },
+            )
+            r.raise_for_status()
+            raw = (r.json().get("response") or "").strip().lower()
+        label = "".join(ch for ch in raw.split()[0] if ch.isalpha()) if raw else ""
+        if label in _VALID_ROUTER_LABELS:
+            return label
+    except Exception as exc:
+        logger.debug("Local router call failed: %s", exc)
+    return None
+
+
+def local_router_status() -> dict[str, Any]:
+    return {
+        "enabled": _local_router_enabled(),
+        "model": _local_router_model(),
+        "ollama_url": settings.ollama_url,
+        "available": is_local_router_available(),
+    }
+
+
 def select_model_for_task(task: str = "", task_type: str | None = None) -> str:
     """Select the best available model for the task (multi-model NVIDIA NIM routing when active)."""
     prov = _active_provider()
@@ -269,6 +354,7 @@ def get_provider_status() -> dict[str, Any]:
         "openai_has_key": bool(_RUNTIME_LLM_CONFIG["openai_api_key"] or settings.openai_api_key),
         "allow_cloud_fallback": settings.allow_cloud_fallback,
         "smart_routing": settings.smart_routing,
+        "local_router": local_router_status(),
         "models": {
             "main": active_model("main"),
             "small": active_model("small"),

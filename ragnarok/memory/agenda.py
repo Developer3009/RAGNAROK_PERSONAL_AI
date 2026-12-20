@@ -102,6 +102,7 @@ class AgendaDB:
     """Thread-safe SQLite CRUD store for calendar events and to-do tasks."""
 
     def __init__(self, db_path: Path | None = None) -> None:
+        self._is_default_db = db_path is None
         if db_path is None:
             db_dir = Path(settings.db_dir)
             db_dir.mkdir(parents=True, exist_ok=True)
@@ -111,6 +112,23 @@ class AgendaDB:
         # Initialise schema on the calling thread
         self._init_schema()
         logger.info("AgendaDB initialised at %s", self._db_path)
+
+    def _sync_pg(self, op_name: str, fn) -> None:
+        """Non-blocking background mirror to Neon Postgres (local SQLite returns immediately)."""
+        if not self._is_default_db:
+            return
+
+        def _run() -> None:
+            try:
+                from ragnarok.storage import get_neon_store
+                neon = get_neon_store()
+                if not neon.configured:
+                    return
+                fn(neon)
+            except Exception as exc:
+                logger.warning("Neon Postgres sync (%s) skipped: %s", op_name, exc)
+
+        threading.Thread(target=_run, name=f"neon-sync-{op_name}", daemon=True).start()
 
     # ── Connection management ─────────────────────────────────────────────────
 
@@ -180,6 +198,7 @@ class AgendaDB:
         )
         conn.commit()
         logger.debug("Created event %s: %s", ev.id, ev.title)
+        self._sync_pg("create_event", lambda n: n.upsert_calendar_event(asdict(ev)))
         return ev
 
     def get_event(self, event_id: str) -> CalendarEvent | None:
@@ -225,13 +244,18 @@ class AgendaDB:
         conn = self._get_conn()
         conn.execute(f"UPDATE calendar_events SET {set_clause} WHERE id = ?", values)
         conn.commit()
-        return self.get_event(event_id)
+        updated = self.get_event(event_id)
+        if updated:
+            self._sync_pg("update_event", lambda n: n.upsert_calendar_event(asdict(updated)))
+        return updated
 
     def delete_event(self, event_id: str) -> bool:
         """Delete a calendar event. Returns True if a row was deleted."""
         conn = self._get_conn()
         cur = conn.execute("DELETE FROM calendar_events WHERE id = ?", (event_id,))
         conn.commit()
+        if cur.rowcount > 0:
+            self._sync_pg("delete_event", lambda n: n.delete_calendar_event(event_id))
         return cur.rowcount > 0
 
     # ── TodoTask CRUD ─────────────────────────────────────────────────────────
@@ -274,6 +298,7 @@ class AgendaDB:
         )
         conn.commit()
         logger.debug("Created task %s: %s", task.id, task.title)
+        self._sync_pg("create_task", lambda n: n.upsert_todo_task(asdict(task)))
         return task
 
     def get_task(self, task_id: str) -> TodoTask | None:
@@ -331,7 +356,10 @@ class AgendaDB:
         conn = self._get_conn()
         conn.execute(f"UPDATE todo_tasks SET {set_clause} WHERE id = ?", values)
         conn.commit()
-        return self.get_task(task_id)
+        updated = self.get_task(task_id)
+        if updated:
+            self._sync_pg("update_task", lambda n: n.upsert_todo_task(asdict(updated)))
+        return updated
 
     def toggle_task(self, task_id: str) -> TodoTask | None:
         """Toggle a task between pending and completed. Returns updated task."""
@@ -348,6 +376,8 @@ class AgendaDB:
         conn = self._get_conn()
         cur = conn.execute("DELETE FROM todo_tasks WHERE id = ?", (task_id,))
         conn.commit()
+        if cur.rowcount > 0:
+            self._sync_pg("delete_task", lambda n: n.delete_todo_task(task_id))
         return cur.rowcount > 0
 
     # ── Utility ───────────────────────────────────────────────────────────────

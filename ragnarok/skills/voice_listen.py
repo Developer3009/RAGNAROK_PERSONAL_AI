@@ -163,23 +163,41 @@ def transcribe_audio_bytes(
         return _transcribe_openai_whisper(audio, 16000, model_size, language)
 
 
+def _load_faster_whisper_model(model_size: str):
+    """Load faster-whisper on RTX CUDA (float16/int8_float16) with safe CPU int8 fallback."""
+    from faster_whisper import WhisperModel
+    try:
+        import ctranslate2
+        if ctranslate2.get_cuda_device_count() > 0:
+            try:
+                model = WhisperModel(model_size, device="cuda", compute_type="float16")
+                logger.info("faster-whisper loaded on CUDA float16 (%s)", model_size)
+                return model
+            except Exception as exc:
+                logger.warning("faster-whisper CUDA float16 unavailable (%s); trying CPU int8", exc)
+    except Exception:
+        pass
+    model = WhisperModel(model_size, device="cpu", compute_type="int8")
+    logger.info("faster-whisper loaded on CPU int8 (%s)", model_size)
+    return model
+
+
 def _transcribe_faster_whisper(
     audio: "np.ndarray",
     sample_rate: int,
     model_size: str,
     language: str | None,
 ) -> str:
-    """Transcribe using faster-whisper (preferred — CTranslate2, CPU-friendly)."""
+    """Transcribe using faster-whisper (CTranslate2 — CUDA preferred, CPU int8 fallback)."""
     import numpy as np
     arr = audio.astype(np.float32)
     if arr.size == 0 or float(np.sqrt(np.mean(arr * arr))) < 0.0025:
         return ""
 
     with _WHISPER_LOCK:
-        from faster_whisper import WhisperModel
         model = _WHISPER_CACHE.get(model_size)
         if model is None:
-            model = WhisperModel(model_size, device="cpu", compute_type="int8")
+            model = _load_faster_whisper_model(model_size)
             _WHISPER_CACHE[model_size] = model
         try:
             segments, info = model.transcribe(
